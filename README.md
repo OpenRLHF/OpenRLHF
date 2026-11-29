@@ -664,6 +664,14 @@ ray job submit --address="http://127.0.0.1:8265" \
   --train.async_enable  # Optional: enable async pipeline
 ```
 
+### Action masks in multi-turn rollouts
+
+The executor records each generated span as a half-open `(start, end)` range in `observation_tokens`. Position `i` in `action_mask` corresponds to predicting `observation_tokens[i + 1]`.
+
+For the token sequence `[prompt, action1, action2, feedback, action3, feedback]`, the ranges `[(1, 3), (4, 5)]` give the mask `[1, 1, 0, 1, 0]`. Prompt and feedback tokens remain in the model input as context. PPO reduces the policy loss over the selected action tokens.
+
+When the mask has at least one action, the reward builder places the shaped episode reward at the final selected action. The configured advantage estimator then computes the returns.
+
 ### Configuration Options
 
 **Async Pipeline** (for higher throughput):
