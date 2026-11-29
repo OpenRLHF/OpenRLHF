@@ -88,6 +88,39 @@ def agent_modules(monkeypatch):
     return modules
 
 
+@pytest.mark.parametrize("reward, score", [(0.25, 0.75), (None, None)])
+def test_rollout_extra_logs_preserve_builtin_metrics(agent_modules, reward, score):
+    _, samples, _ = agent_modules
+    generator = samples.SamplesGenerator.__new__(samples.SamplesGenerator)
+    experience = generator._process_response_into_experience(
+        {
+            "prompt": "prompt",
+            "label": "label",
+            "observation_tokens": [1, 2, 3, 4],
+            "action_ranges": [(2, 4)],
+            "rollout_log_probs": None,
+            "reward": reward,
+            "scores": score,
+            "extra_logs": {
+                "reward": 5.0,
+                "score": 6.0,
+                "response_clip_ratio": 1.0,
+                "tool_steps": torch.tensor([2.0]),
+            },
+        },
+        max_len=8,
+    )
+
+    assert experience.info["response_clip_ratio"].item() is False
+    assert experience.info["tool_steps"].item() == 2.0
+    if reward is None:
+        assert "reward" not in experience.info
+        assert "score" not in experience.info
+    else:
+        assert experience.info["reward"].item() == experience.rewards.item() == reward
+        assert experience.info["score"].item() == experience.scores.item() == score
+
+
 @pytest.mark.parametrize("finish_reasons", [("stop",), ("length",), ("stop", "stop"), ("stop", "length")])
 @pytest.mark.parametrize("with_logprobs", [False, True])
 @pytest.mark.parametrize("penalty_coef", [0.0, 0.5, -0.5])

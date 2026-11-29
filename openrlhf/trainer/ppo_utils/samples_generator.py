@@ -288,6 +288,8 @@ class SamplesGenerator:
         # Convert extra logs to tensors for downstream consumers.
         extra_logs = response.get("extra_logs", {})
         for key, value in extra_logs.items():
+            if key in {"reward", "score", "response_clip_ratio"}:
+                continue
             if isinstance(value, torch.Tensor):
                 value = value.flatten()[0].item()
             info[key] = torch.tensor([value])
