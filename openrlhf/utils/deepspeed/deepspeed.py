@@ -709,14 +709,6 @@ class DeepspeedStrategy(ABC):
         if self.is_rank_0():
             os.makedirs(save_dir, exist_ok=True)
 
-            # Remove old best checkpoints when saving a new best.
-            if is_best:
-                for d in os.listdir(save_dir):
-                    if d.startswith("best") and d != tag and os.path.isdir(os.path.join(save_dir, d)):
-                        old_best = os.path.join(save_dir, d)
-                        shutil.rmtree(old_best)
-                        self.print(f"Removed old best checkpoint {old_best}")
-
             # Rotate old checkpoints to stay within max_num / max_mem limits.
             # Best checkpoints are protected from eviction and excluded from max_num counting.
             max_size_bytes = max_mem * 1024**3
@@ -768,6 +760,14 @@ class DeepspeedStrategy(ABC):
         # Write metric after successful save to avoid orphaned metric files on crash.
         if self.is_rank_0() and tag is not None:
             self._write_ckpt_metric(os.path.join(save_dir, tag), metric_value, metric_key=metric_key)
+
+            # Keep the previous best recoverable if writing its replacement fails.
+            if is_best:
+                for d in os.listdir(save_dir):
+                    if d.startswith("best") and d != tag and os.path.isdir(os.path.join(save_dir, d)):
+                        old_best = os.path.join(save_dir, d)
+                        shutil.rmtree(old_best)
+                        self.print(f"Removed old best checkpoint {old_best}")
 
         gc.collect()
 
