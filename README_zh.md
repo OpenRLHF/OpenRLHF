@@ -540,7 +540,7 @@ def reward_func(queries, prompts, labels):
     参数：
         queries: List[str] - 完整文本（提示 + 响应）
         prompts: List[str] - 仅原始提示
-        labels: List[str] - 真实标签（来自 --label_key）
+        labels: List[str] - 真实标签（来自 --data.label_key）
     
     返回：
         包含以下内容的字典：
@@ -556,7 +556,7 @@ def reward_func(queries, prompts, labels):
     
     return {
         "rewards": reward,           # 用于 RL 优势计算
-        "scores": reward,            # 用于动态过滤（--dynamic_filtering）
+        "scores": reward,            # 用于动态过滤（--algo.dynamic_filtering_enable）
         "extra_logs": {              # 记录到 wandb
             "custom_metric": reward.mean().item(),
         },

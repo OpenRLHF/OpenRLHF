@@ -544,7 +544,7 @@ def reward_func(queries, prompts, labels):
     Args:
         queries: List[str] - Full text (prompt + response)
         prompts: List[str] - Original prompts only
-        labels: List[str] - Ground truth labels (from --label_key)
+        labels: List[str] - Ground truth labels (from --data.label_key)
     
     Returns:
         dict with:
@@ -560,7 +560,7 @@ def reward_func(queries, prompts, labels):
 
     return {
         "rewards": reward,           # Used in RL advantage calculation
-        "scores": reward,            # Used for dynamic filtering (--dynamic_filtering)
+        "scores": reward,            # Used for dynamic filtering (--algo.dynamic_filtering_enable)
         "extra_logs": {              # Logged to wandb
             "custom_metric": reward.mean().item(),
         },
