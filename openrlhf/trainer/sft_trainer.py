@@ -252,10 +252,8 @@ class SFTTrainer(ABC):
                 self.strategy.save_model(self.model, self.tokenizer, save_path)
 
     def evaluate(self, eval_dataloader, steps=0):
-        times = 0
         self.model.eval()
         with torch.no_grad():
-            loss_sum = 0
             step_bar = tqdm(
                 range(eval_dataloader.__len__()),
                 desc="Eval stage of steps %d" % steps,
@@ -263,6 +261,7 @@ class SFTTrainer(ABC):
             )
 
             device = next(self.model.parameters()).device
+            totals = torch.zeros(2, dtype=torch.float64, device=device)
             for inputs, attention_masks, loss_masks in eval_dataloader:
                 inputs = inputs.to(device).squeeze(1)
                 attention_mask = attention_masks.to(device).squeeze(1)
@@ -274,13 +273,14 @@ class SFTTrainer(ABC):
                     ring_attn_group=self.strategy.ring_attn_group,
                 )
 
-                loss = self.loss_fn(per_token_log_probs, loss_mask[:, :-1])
+                # Sum NLL and supervised tokens before dividing, across both batches and ranks.
+                loss = self.loss_fn(per_token_log_probs, loss_mask[:, :-1], batch_num_tokens=1)
+                totals[0] += loss
+                totals[1] += loss_mask[:, :-1].sum()
+                global_totals = self.strategy.all_reduce(totals.clone(), op="sum")
+                logs = {"eval gpt_loss": (global_totals[0] / global_totals[1].clamp(min=1)).item()}
 
-                times += 1
-                loss_sum += loss.item()
-                bar_dict = {"eval gpt_loss": loss_sum / times}
                 step_bar.update()
-                logs = self.strategy.all_reduce(bar_dict)
                 step_bar.set_postfix(logs)
 
             if self.strategy.is_rank_0():
