@@ -11,10 +11,20 @@ import torch.nn.functional as F
 from tqdm import tqdm
 
 
-@pytest.mark.parametrize("trainer_name", ["rm", "dpo"])
+@pytest.mark.parametrize(
+    "trainer_name,compute_fp32_loss,score_dtype",
+    [
+        ("rm", False, torch.float32),
+        ("dpo", False, torch.float32),
+        ("rm", True, torch.float16),
+        ("rm", True, torch.bfloat16),
+    ],
+)
 @pytest.mark.parametrize("batch_size", [1, 2, 3])
 @pytest.mark.parametrize("metric,expected", [("acc_mean", 2 / 3), ("eval_loss", 0.91781775)])
-def test_preference_eval_weights_each_pair_equally(trainer_name, batch_size, metric, expected):
+def test_preference_eval_weights_each_pair_equally(
+    trainer_name, compute_fp32_loss, score_dtype, batch_size, metric, expected
+):
     root = Path(__file__).resolve().parents[1]
     path = root / "openrlhf" / "trainer" / f"{trainer_name}_trainer.py"
     tree = ast.parse(path.read_text())
@@ -43,13 +53,14 @@ def test_preference_eval_weights_each_pair_equally(trainer_name, batch_size, met
         ref_model=reference,
         strategy=strategy,
         margin_loss=False,
+        compute_fp32_loss=compute_fp32_loss,
         loss_fn=namespace[loss_class]() if trainer_name == "rm" else namespace[loss_class](beta=1.0),
         _wandb=SimpleNamespace(log=logged.append),
         _tensorboard=None,
     )
 
     def forward(current_model, chosen_ids, chosen_mask, rejected_ids, rejected_mask, *args):
-        chosen, rejected = chosen_ids[:, 0].float(), rejected_ids[:, 0].float()
+        chosen, rejected = chosen_ids[:, 0].to(score_dtype), rejected_ids[:, 0].to(score_dtype)
         if current_model is reference:
             chosen, rejected = torch.zeros_like(chosen), torch.zeros_like(rejected)
         return (chosen, rejected, None) if trainer_name == "rm" else (chosen, rejected, None, None)

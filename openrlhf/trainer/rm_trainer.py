@@ -273,6 +273,10 @@ class RewardModelTrainer(ABC):
                 else:
                     margin = None
 
+                if self.compute_fp32_loss:
+                    chosen_reward = chosen_reward.float()
+                    reject_reward = reject_reward.float()
+
                 loss = self.loss_fn(chosen_reward, reject_reward, margin)
 
                 rewards += [chosen_reward.flatten(), reject_reward.flatten()]
