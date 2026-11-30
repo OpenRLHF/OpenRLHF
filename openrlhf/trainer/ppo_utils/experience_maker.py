@@ -11,7 +11,11 @@ from openrlhf.trainer.ppo_utils.experience import Experience
 from openrlhf.trainer.ppo_utils.length_penalty import apply_length_penalties
 from openrlhf.trainer.ray.launcher import RayActorGroup
 from openrlhf.utils.logging_utils import init_logger
-from openrlhf.utils.seqlen_balancing import get_minimum_num_micro_batch_size, get_seqlen_balanced_partitions
+from openrlhf.utils.seqlen_balancing import (
+    ceildiv,
+    get_minimum_num_micro_batch_size,
+    get_seqlen_balanced_partitions,
+)
 
 logger = init_logger(__name__)
 
@@ -46,14 +50,14 @@ class RemoteExperienceMaker:
             sample.index = [i]
 
         samples_list = []
+        effective_actor_num = (
+            self.args.actor.num_nodes
+            * self.args.actor.num_gpus_per_node
+            // self.args.ds.ring_attn_size
+            // self.args.ds.tensor_parallel_size
+        )
         if self.args.train.dynamic_batch_enable:
             total_lengths = [int(s.total_length.item()) for s in rollout_samples]
-            effective_actor_num = (
-                self.args.actor.num_nodes
-                * self.args.actor.num_gpus_per_node
-                // self.args.ds.ring_attn_size
-                // self.args.ds.tensor_parallel_size
-            )
             minimum_batch_num = get_minimum_num_micro_batch_size(
                 total_lengths,
                 self.args.rollout.max_tokens_per_gpu,
@@ -68,10 +72,16 @@ class RemoteExperienceMaker:
                 concat_samples = Experience.concat_experiences(micro_batch, self.tokenizer.pad_token_id)
                 samples_list.append(concat_samples)
         else:
-            batch_size = self.args.rollout.micro_batch_size
-            for i in range(0, len(rollout_samples), batch_size):
+            # ZeRO-3 gathers parameters collectively, so every DP rank must run the same number
+            # of forwards. Round a short (terminal) rollout up to a multiple of the actor count;
+            # otherwise the last ranks get fewer micro-batches and the others block forever.
+            num_samples = len(rollout_samples)
+            num_batch = ceildiv(ceildiv(num_samples, self.args.rollout.micro_batch_size), effective_actor_num)
+            num_batch = max(min(num_batch, num_samples // effective_actor_num) * effective_actor_num, 1)
+            for i in range(num_batch):
                 concat_samples = Experience.concat_experiences(
-                    rollout_samples[i : i + batch_size], self.tokenizer.pad_token_id
+                    rollout_samples[num_samples * i // num_batch : num_samples * (i + 1) // num_batch],
+                    self.tokenizer.pad_token_id,
                 )
                 samples_list.append(concat_samples)
         return samples_list
@@ -271,7 +281,13 @@ class RemoteExperienceMaker:
         elif args.algo.advantage.estimator in ["reinforce_baseline", "dr_grpo"]:
             rewards = rewards - rewards.mean(-1, keepdim=True)
         elif args.algo.advantage.estimator == "group_norm":
+            group_max = rewards.max(-1, keepdim=True).values
+            group_min = rewards.min(-1, keepdim=True).values
             rewards = (rewards - rewards.mean(-1, keepdim=True)) / (rewards.std(-1, keepdim=True) + 1e-9)
+            # A group whose rewards are all equal carries no learning signal,
+            # but float32 group statistics leave a residue around 1e-8 that
+            # the 1e-9 epsilon above amplifies to advantages close to +-1.
+            rewards = torch.where(group_max == group_min, torch.zeros_like(rewards), rewards)
         elif args.algo.advantage.estimator == "flash_reinforce":
             # FlashREINFORCE: baseline = mean over the whole rollout batch (the single-rollout
             # regime has no prompt group), no whitening below.
@@ -368,23 +384,20 @@ class RemoteExperienceMaker:
         - advantages: Tensor of shape (batch_size, response_size)
         - returns: Tensor of shape (batch_size, response_size)
         """
-        lastgaelam = 0
-        advantages_reversed = []
-        response_length = rewards.size(1)
-
-        # Mask invalid responses
-        if action_mask is not None:
-            values = action_mask * values
-            rewards = action_mask * rewards
-
-        for t in reversed(range(response_length)):
-            nextvalues = values[:, t + 1] if t < response_length - 1 else 0.0
-            delta = rewards[:, t] + gamma * nextvalues - values[:, t]
-            lastgaelam = delta + gamma * lambd * lastgaelam
-            advantages_reversed.append(lastgaelam)
-        advantages = torch.stack(advantages_reversed[::-1], dim=1)
-        returns = advantages + values
-        return advantages.detach(), returns
+        masked = torch.zeros_like(values, dtype=torch.bool) if action_mask is None else ~action_mask.bool()
+        values = values.to(torch.promote_types(values.dtype, rewards.dtype))
+        bootstrap = values.new_zeros(values.size(0))
+        weighted_values = (1 - lambd) * values
+        returns_reversed = []
+        for t in reversed(range(rewards.size(1))):
+            ret = rewards[:, t] + gamma * bootstrap
+            # The lambda-return bootstraps from (1 - lambda) * V + lambda * R
+            # at the next action. Observation tokens do not advance this recurrence.
+            bootstrap = torch.where(masked[:, t], bootstrap, weighted_values[:, t] + lambd * ret)
+            returns_reversed.append(ret)
+        returns = torch.stack(returns_reversed[::-1], dim=1)
+        advantages = (returns - values).masked_fill(masked, 0)
+        return advantages.detach(), returns.masked_fill(masked, 0)
 
     @torch.no_grad()
     def get_cumulative_returns(
@@ -400,7 +413,7 @@ class RemoteExperienceMaker:
         Input:
         - rewards: Tensor of shape (batch_size, response_size)
         - action_mask: Tensor of shape (batch_size, response_size), binary mask
-        - gamma: discount factor
+        - gamma: discount factor; with a mask, it advances only on action tokens
 
         Output:
         - returns: Tensor of shape (batch_size, response_size)
@@ -409,13 +422,15 @@ class RemoteExperienceMaker:
         returns = torch.zeros_like(rewards)
         cumulative_return = torch.zeros(rewards.size(0), device=rewards.device)
 
-        # Mask invalid responses if action_mask is provided
         if action_mask is not None:
+            action_mask = action_mask.bool()
             rewards = action_mask * rewards
-
-        # Calculate returns by accumulating discounted rewards
         for t in reversed(range(response_length)):
-            cumulative_return = rewards[:, t] + gamma * cumulative_return
+            next_return = rewards[:, t] + gamma * cumulative_return
+            if action_mask is None:
+                cumulative_return = next_return
+            else:
+                cumulative_return = torch.where(action_mask[:, t], next_return, cumulative_return)
             returns[:, t] = cumulative_return
 
         return returns
