@@ -351,16 +351,15 @@ class RayActorGroup:
                 f"Insufficient batch size for async_run_method_batch: total_length={total_length}, "
                 f"effective_actors={effective_actors}"
             )
-        chunk_size = total_length // effective_actors
-        if total_length % effective_actors != 0:
-            chunk_size += 1
+        base_chunk_size, remainder = divmod(total_length, effective_actors)
 
         # Pre-slice data before ray.put so each worker only receives its chunk.
         # This avoids transferring the full batch to every node (critical at scale).
         refs = []
+        start_idx = 0
         for chunk_idx in range(effective_actors):
-            start_idx = chunk_idx * chunk_size
-            end_idx = min((chunk_idx + 1) * chunk_size, total_length)
+            cur_chunk_size = base_chunk_size + (1 if chunk_idx < remainder else 0)
+            end_idx = start_idx + cur_chunk_size
 
             chunk_data = {key: value[start_idx:end_idx] for key, value in kwargs.items()}
             chunk_ref = ray.put(chunk_data)
@@ -368,6 +367,8 @@ class RayActorGroup:
             for j in range(self.duplicate_actors):
                 actor_idx = chunk_idx * self.duplicate_actors + j
                 actor = self._actor_handlers[actor_idx]
-                refs.append(actor.execute_batch.remote(method_name, chunk_ref, 0, end_idx - start_idx))
+                refs.append(actor.execute_batch.remote(method_name, chunk_ref, 0, cur_chunk_size))
+
+            start_idx = end_idx
 
         return refs
