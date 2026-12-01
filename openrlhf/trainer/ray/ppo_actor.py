@@ -316,6 +316,7 @@ class ActorPPOTrainer(ABC):
             action_mask,
             attention_mask=attention_mask,
             return_output=True,
+            return_logits=False,
             ring_attn_group=self.strategy.ring_attn_group,
             packed_seq_lens=packed_seq_lens,
             return_entropy=self.args.actor.entropy_coef is not None,
@@ -472,6 +473,7 @@ class PolicyModelActor(BaseModelActor):
             temperature=strategy.args.rollout.temperature,
             use_liger_kernel=strategy.args.ds.use_liger_kernel,
             freeze_visual_encoder=getattr(strategy.args.actor, "freeze_visual_encoder", False),
+            logits_chunk_size=args.actor.logits_chunk_size,
         )
         strategy.print(actor)
 

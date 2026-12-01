@@ -464,6 +464,12 @@ if __name__ == "__main__":
     )
     parser.add_argument("--actor.aux_loss_coef", type=float, default=0, help="MoE balancing loss")
     parser.add_argument(
+        "--actor.logits_chunk_size",
+        type=int,
+        default=0,
+        help="Project this many tokens at a time for dense Qwen3.5 policy log-probs and entropy (0 disables).",
+    )
+    parser.add_argument(
         "--actor.entropy_coef",
         type=float,
         default=None,

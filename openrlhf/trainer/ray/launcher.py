@@ -112,6 +112,7 @@ class ReferenceModelActor(BaseModelActor):
             param_dtype=strategy.args.ds.param_dtype,  # default: bf16
             load_in_4bit=strategy.args.ds.load_in_4bit,
             ds_config=strategy.get_ds_eval_config(offload=strategy.args.ref.offload),
+            logits_chunk_size=strategy.args.actor.logits_chunk_size,
             packing_samples=strategy.args.ds.packing_samples,
             temperature=strategy.args.rollout.temperature,
             use_liger_kernel=strategy.args.ds.use_liger_kernel,
