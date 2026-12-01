@@ -5,7 +5,7 @@ import torch.distributed as dist
 import torch.nn as nn
 from peft import LoraConfig, TaskType, get_peft_model
 from peft.tuners.lora import LoraLayer
-from transformers import AutoModelForCausalLM, AutoModelForImageTextToText, BitsAndBytesConfig
+from transformers import AutoConfig, AutoModelForCausalLM, AutoModelForImageTextToText, BitsAndBytesConfig
 from transformers.integrations.deepspeed import HfDeepSpeedConfig
 
 from .ring_attn_utils import gather_and_pad_tensor, unpad_and_slice_tensor
@@ -71,6 +71,7 @@ class Actor(nn.Module):
         packing_samples (bool, optional): Whether to pack samples during training. Defaults to False.
         temperature (float, optional): Temperature for action selection. Defaults to 1.0.
         use_liger_kernel (bool, optional): Whether to use Liger Kernel for the model. Defaults to False.
+        logits_chunk_size (int, optional): Token count per dense Qwen3.5 policy projection. Zero disables chunking.
     """
 
     def __init__(
@@ -90,10 +91,16 @@ class Actor(nn.Module):
         use_liger_kernel=False,
         freeze_visual_encoder=False,
         experts_implementation=None,
+        logits_chunk_size=0,
         **kwargs,
     ) -> None:
         super().__init__()
         self.temperature = temperature
+        if logits_chunk_size < 0:
+            raise ValueError("logits_chunk_size must be nonnegative")
+        self.logits_chunk_size = logits_chunk_size
+        if logits_chunk_size and ds_config and ds_config.get("tensor_parallel", {}).get("autotp_size", 1) > 1:
+            raise ValueError("Chunked policy scoring requires an unsharded vocabulary on each data-parallel rank.")
 
         if isinstance(pretrain_or_model, str):
             # Support multiple attention mechanism implementations
@@ -123,9 +130,8 @@ class Actor(nn.Module):
             else:
                 nf4_config = None
 
-            from openrlhf.utils.utils import is_vlm_model
-
-            self.is_vlm = is_vlm_model(pretrain_or_model)
+            config = AutoConfig.from_pretrained(pretrain_or_model, trust_remote_code=True)
+            self.is_vlm = hasattr(config, "vision_config")
 
             if self.is_vlm and use_liger_kernel:
                 raise ValueError(
@@ -133,7 +139,13 @@ class Actor(nn.Module):
                     "Liger kernel only supports CausalLM, not ImageTextToText."
                 )
 
-            if use_liger_kernel:
+            if logits_chunk_size:
+                from .qwen3_5_policy import PolicyHead, Qwen3_5ForConditionalGeneration
+
+                if config.model_type != "qwen3_5":
+                    raise ValueError("logits_chunk_size currently supports dense Qwen3.5 checkpoints.")
+                model_class = Qwen3_5ForConditionalGeneration
+            elif use_liger_kernel:
                 from liger_kernel.transformers import AutoLigerKernelForCausalLM
 
                 model_class = AutoLigerKernelForCausalLM
@@ -148,6 +160,7 @@ class Actor(nn.Module):
 
             self.model = model_class.from_pretrained(
                 pretrain_or_model,
+                config=config,
                 trust_remote_code=True,
                 attn_implementation=attn_impl,
                 quantization_config=nf4_config,
@@ -155,6 +168,8 @@ class Actor(nn.Module):
                 device_map=device_map,
                 **extra_from_pretrained_kwargs,
             )
+            if logits_chunk_size:
+                self.model.set_output_embeddings(PolicyHead(self.model.get_output_embeddings()))
 
             eff_experts_impl = getattr(
                 self.model.config,
@@ -216,6 +231,8 @@ class Actor(nn.Module):
             # packing samples using Flash Attention 2
             self.packing_samples = packing_samples
         else:
+            if logits_chunk_size:
+                raise ValueError("Pass a Qwen3.5 checkpoint path to enable logits_chunk_size.")
             self.model = pretrain_or_model
 
     def forward(
@@ -229,9 +246,13 @@ class Actor(nn.Module):
         ring_attn_group: Optional[dist.ProcessGroup] = None,
         packed_seq_lens: Optional[list[int]] = None,
         return_entropy=False,
+        return_logits=True,
         **mm_inputs,
     ) -> torch.Tensor:
-        """Returns action log probs"""
+        """Return selected policy scores. Set return_logits=False to omit raw logits from auxiliary output."""
+        wants_scores = action_mask is not None or return_logprobs
+        if not return_logits and (not wants_scores or allgather_logits):
+            raise ValueError("return_logits=False requires policy scores and is incompatible with allgather_logits")
         batch, seqlen = sequences.size()
         if self.packing_samples:
             sequences, position_ids, rolled_sequences, ring_attn_pad_len, indices = unpad_and_slice_tensor(
@@ -262,23 +283,31 @@ class Actor(nn.Module):
                 position_ids = attention_mask.long().cumsum(-1) - 1
                 position_ids.masked_fill_(attention_mask == 0, 1)
 
+        compact = (
+            self.logits_chunk_size and wants_scores and not allgather_logits and not (return_output and return_logits)
+        )
+        if compact:
+            mm_inputs["policy_scoring"] = dict(
+                targets=rolled_sequences,
+                chunk_size=self.logits_chunk_size,
+                temperature=self.temperature,
+                return_entropy=return_entropy,
+            )
         output = self.model(sequences, attention_mask=foward_attention_mask, position_ids=position_ids, **mm_inputs)
-        # https://github.com/OpenRLHF/OpenRLHF/pull/634
-        output["logits"] = output["logits"].to(torch.float32)
-        # Scale once here so the entropy below and the log probs describe the same
-        # temperature-scaled policy that the rollout sampled from.
-        if self.temperature != 1.0:
-            output["logits"].div_(self.temperature)
+        if not compact:
+            # Both scores must describe the same temperature-scaled policy.
+            output["logits"] = output["logits"].to(torch.float32)
+            if self.temperature != 1.0:
+                output["logits"].div_(self.temperature)
 
         if return_entropy:
             assert return_output
-            entropy = compute_entropy(output["logits"])
+            entropy = output.entropy if compact else compute_entropy(output["logits"])
             if self.packing_samples:
                 entropy = gather_and_pad_tensor(entropy, ring_attn_group, ring_attn_pad_len, indices, batch, seqlen)
             setattr(output, "entropy", entropy[:, :-1])
 
-        return_action_log_probs = action_mask is not None
-        if not return_action_log_probs and not return_logprobs:
+        if not wants_scores:
             assert return_output
             if allgather_logits and self.packing_samples:
                 output["logits"] = gather_and_pad_tensor(
@@ -286,13 +315,15 @@ class Actor(nn.Module):
                 )
             return output
 
-        log_probs = log_probs_from_logits(output["logits"], rolled_sequences)
+        log_probs = output.log_probs if compact else log_probs_from_logits(output["logits"], rolled_sequences)
+        if not return_logits and return_output and not compact:
+            output["logits"] = None
 
         if self.packing_samples:
             log_probs = gather_and_pad_tensor(log_probs, ring_attn_group, ring_attn_pad_len, indices, batch, seqlen)
 
         log_probs = log_probs[:, :-1]
-        if not return_action_log_probs and return_logprobs:
+        if action_mask is None:
             return (log_probs, output) if return_output else log_probs
 
         action_log_probs = log_probs[:, -action_mask.shape[1] :] * action_mask.float()

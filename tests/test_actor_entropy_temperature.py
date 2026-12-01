@@ -1,7 +1,7 @@
-import importlib.machinery
-import importlib.util
 import sys
 import types
+from importlib import import_module
+from importlib.machinery import ModuleSpec
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -9,55 +9,19 @@ import pytest
 import torch
 from transformers.modeling_outputs import CausalLMOutputWithPast
 
-_TEST_PACKAGE = "_openrlhf_actor_test"
 
-
-def _load_actor_module():
-    root = Path(__file__).resolve().parents[1]
-    models_dir = root / "openrlhf" / "models"
-
-    # Keep this CPU test importable without DeepSpeed, flash-attn, or peft.
-    inserted_stubs = []
-    for name in (
-        "deepspeed",
-        "flash_attn",
-        "flash_attn.bert_padding",
-        "flash_attn.utils",
-        "flash_attn.utils.distributed",
-        "peft",
-        "peft.tuners",
-        "peft.tuners.lora",
-    ):
-        if name not in sys.modules:
-            stub = MagicMock()
-            stub.__spec__ = importlib.machinery.ModuleSpec(name, None)
-            sys.modules[name] = stub
-            inserted_stubs.append(name)
-
-    pkg = types.ModuleType(_TEST_PACKAGE)
-    pkg.__path__ = [str(models_dir)]
-    sys.modules[_TEST_PACKAGE] = pkg
-
-    # compute_entropy is wrapped in torch.compile at import time; run it eagerly here.
-    original_compile = torch.compile
-    torch.compile = lambda fn=None, **_: fn if fn is not None else (lambda f: f)
-    try:
-        for name in ("utils", "ring_attn_utils", "actor"):
-            spec = importlib.util.spec_from_file_location(f"{_TEST_PACKAGE}.{name}", models_dir / f"{name}.py")
-            module = importlib.util.module_from_spec(spec)
-            sys.modules[f"{_TEST_PACKAGE}.{name}"] = module
-            spec.loader.exec_module(module)
-    finally:
-        torch.compile = original_compile
-        # Drop the import-time stubs so later tests can import the real packages
-        # (a lingering MagicMock "deepspeed" breaks test_deepspeed_save_model).
-        for name in inserted_stubs:
-            del sys.modules[name]
-
-    return sys.modules[f"{_TEST_PACKAGE}.actor"]
-
-
-Actor = _load_actor_module().Actor
+@pytest.fixture(scope="module")
+def table_actor_class():
+    # The table model exercises the Actor on CPU without the distributed training dependencies.
+    pkg = types.ModuleType("_openrlhf_actor_test")
+    pkg.__path__ = [str(Path(__file__).resolve().parents[1] / "openrlhf" / "models")]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(sys.modules, pkg.__name__, pkg)
+        for name in ("deepspeed", "peft", "peft.tuners", "peft.tuners.lora"):
+            if name not in sys.modules:
+                patch.setitem(sys.modules, name, MagicMock(__spec__=ModuleSpec(name, None)))
+        patch.setattr(torch, "compile", lambda fn=None, **_: fn if fn is not None else (lambda f: f))
+        return import_module(f"{pkg.__name__}.actor").Actor
 
 
 class _TableLM(torch.nn.Module):
@@ -72,25 +36,129 @@ class _TableLM(torch.nn.Module):
         return CausalLMOutputWithPast(logits=self.table[input_ids])
 
 
-@pytest.mark.parametrize("temperature", [0.5, 1.5])
-def test_entropy_matches_temperature_scaled_policy(temperature):
-    actor = Actor(_TableLM(), temperature=temperature)
-    actor.packing_samples = False
+class TestActorPolicyScores:
+    """Shared Actor contract; implementations supply the actor fixture."""
 
-    generator = torch.Generator().manual_seed(1)
-    sequences = torch.randint(0, 11, (2, 6), generator=generator)
-    attention_mask = torch.ones_like(sequences)
-    action_mask = torch.ones(2, 5, dtype=torch.long)
+    @pytest.fixture(autouse=True)
+    def cpu_cross_entropy(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "flash_attn.ops.triton.cross_entropy", None)
 
-    action_log_probs, output = actor(
-        sequences, action_mask, attention_mask=attention_mask, return_output=True, return_entropy=True
+    @pytest.fixture
+    def actor(self, table_actor_class):
+        model = table_actor_class(_TableLM())
+        model.packing_samples = False
+        return model
+
+    @pytest.mark.parametrize("temperature,entropy", [(1.0, False), (0.5, True), (1.5, True)])
+    def test_policy_scores_and_gradients(self, actor, temperature, entropy):
+        actor.temperature = temperature
+        tokens = torch.arange(16).reshape(2, 8) % 11
+        attention = torch.ones_like(tokens)
+        attention[0, :2] = 0
+        mask = torch.tensor([[1, 0, 1, 1, 0], [0, 1, 1, 0, 1]])
+        scores, output = actor(
+            tokens, mask, attention_mask=attention, return_output=True, return_logits=False, return_entropy=entropy
+        )
+        logits = actor.model(tokens, attention_mask=attention).logits[:, :-1].float() / temperature
+        policy = torch.distributions.Categorical(logits=logits)
+        expected = policy.log_prob(tokens[:, 1:])[:, -mask.size(1) :] * mask
+        assert output.logits is None
+        torch.testing.assert_close(scores, expected)
+        if entropy:
+            expected_entropy = policy.entropy()
+            torch.testing.assert_close(output.entropy, expected_entropy)
+            scores = scores - 0.03 * output.entropy[:, -mask.size(1) :]
+            expected = expected - 0.03 * expected_entropy[:, -mask.size(1) :]
+        weights = torch.linspace(-0.7, 1.2, mask.numel()).reshape_as(mask)
+        params = tuple(p for p in actor.parameters() if p.requires_grad)
+        actual_grad = torch.autograd.grad((scores * weights).sum(), params, allow_unused=True)
+        expected_grad = torch.autograd.grad((expected * weights).sum(), params, allow_unused=True)
+        torch.testing.assert_close(actual_grad, expected_grad, atol=2e-5, rtol=1e-4)
+
+    @torch.no_grad()
+    def test_full_logits_and_selected_scores(self, actor):
+        actor.temperature = 0.5
+        tokens = torch.tensor([[2, 3, 5, 7]])
+        attention = torch.ones_like(tokens)
+        logits = actor.model(tokens, attention_mask=attention).logits.float() / actor.temperature
+        policy = torch.distributions.Categorical(logits=logits[:, :-1])
+        expected = policy.log_prob(tokens[:, 1:])
+        scores, output = actor(
+            tokens, attention_mask=attention, return_logprobs=True, return_output=True, return_entropy=True
+        )
+        torch.testing.assert_close(output.logits, logits)
+        torch.testing.assert_close(output.entropy, policy.entropy())
+        torch.testing.assert_close(scores, expected)
+        torch.testing.assert_close(actor(tokens, attention_mask=attention, return_logprobs=True), expected)
+        with pytest.raises(ValueError, match="requires policy scores"):
+            actor(tokens, attention_mask=attention, return_output=True, return_logits=False)
+
+
+@pytest.fixture(scope="module")
+def qwen_checkpoint(tmp_path_factory):
+    from transformers import Qwen3_5Config, Qwen3_5ForConditionalGeneration
+
+    config = Qwen3_5Config(
+        text_config=dict(
+            vocab_size=128,
+            hidden_size=32,
+            intermediate_size=48,
+            num_hidden_layers=1,
+            layer_types=["full_attention"],
+            num_attention_heads=2,
+            num_key_value_heads=1,
+            head_dim=16,
+            tie_word_embeddings=True,
+        ),
+        vision_config=dict(depth=1, hidden_size=32, intermediate_size=48, num_heads=2, out_hidden_size=32),
+        tie_word_embeddings=True,
     )
+    path = tmp_path_factory.mktemp("qwen35")
+    Qwen3_5ForConditionalGeneration(config).save_pretrained(path)
+    return str(path)
 
-    policy_logits = _TableLM()(sequences).logits / temperature
-    next_tokens = torch.roll(sequences, shifts=-1, dims=1).unsqueeze(-1)
-    expected_log_probs = torch.log_softmax(policy_logits, dim=-1).gather(-1, next_tokens).squeeze(-1)[:, :-1]
-    expected_entropy = torch.distributions.Categorical(logits=policy_logits).entropy()[:, :-1]
 
-    assert torch.allclose(action_log_probs, expected_log_probs, atol=1e-5)
-    # The entropy bonus must describe the same policy the log probs (and the sampler) use.
-    assert torch.allclose(output.entropy, expected_entropy, atol=1e-5)
+class TestDenseQwen35Policy(TestActorPolicyScores):
+    chunk_size = 0
+
+    @pytest.fixture
+    def actor(self, qwen_checkpoint):
+        pytest.importorskip("deepspeed")
+        pytest.importorskip("peft")
+        from openrlhf.models import Actor as CheckpointActor
+
+        model = CheckpointActor(qwen_checkpoint, logits_chunk_size=self.chunk_size, attn_implementation="eager")
+        return model.float().eval()
+
+    def test_native_checkpoint_and_generation(self, actor, tmp_path):
+        from transformers import Qwen3_5ForConditionalGeneration
+
+        assert actor.model.get_output_embeddings().weight is actor.model.get_input_embeddings().weight
+        actor.model.save_pretrained(tmp_path)
+        restored = Qwen3_5ForConditionalGeneration.from_pretrained(
+            tmp_path, dtype=torch.float32, attn_implementation="eager"
+        )
+        assert restored.config.architectures == ["Qwen3_5ForConditionalGeneration"]
+        assert restored.state_dict().keys() == actor.model.state_dict().keys()
+        tokens = torch.tensor([[5, 3, 7]])
+        args = dict(attention_mask=torch.ones_like(tokens), do_sample=False, max_new_tokens=2, pad_token_id=0)
+        torch.testing.assert_close(actor.model.generate(tokens, **args), restored.generate(tokens, **args))
+
+
+class TestChunkedQwen35Policy(TestDenseQwen35Policy):
+    chunk_size = 3
+
+    def test_projection_token_budget(self, actor, monkeypatch):
+        head_weight = actor.model.get_output_embeddings().weight
+        linear = torch.nn.functional.linear
+        projected = []
+
+        def record_projection(hidden, weight, bias=None):
+            if weight is head_weight:
+                projected.append(hidden.numel() // hidden.shape[-1])
+            return linear(hidden, weight, bias)
+
+        monkeypatch.setattr(torch.nn.functional, "linear", record_projection)
+        tokens = torch.arange(16).reshape(2, 8)
+        actor(tokens, attention_mask=torch.ones_like(tokens), return_logprobs=True).sum().backward()
+        assert projected and max(projected) <= self.chunk_size

@@ -754,6 +754,10 @@ Pick the execution mode based on your priority — OpenRLHF gives you a clear tr
 - ✅ Use `--train.colocate_critic_reward` and `--train.colocate_actor_ref`
 
 **When hitting OOM**:
+- For dense Qwen3.5 PPO/GRPO, try `--actor.logits_chunk_size 512` with unpacked samples.
+  The actor and reference project up to 512 tokens at a time when computing policy log probabilities or entropy.
+  Backpropagation recomputes these projections. This option supports a standard dense LM head and data parallelism,
+  including ZeRO-3. Reduce the chunk size to spend less memory on logits.
 - ❌ Disable all `--colocate_*` options
 - ✅ Reduce batch sizes
 - ✅ Enable gradient checkpointing
