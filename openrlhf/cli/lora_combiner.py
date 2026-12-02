@@ -2,6 +2,8 @@ import argparse
 
 from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoModelForSequenceClassification, AutoTokenizer
+from transformers.tokenization_utils_base import TOKENIZER_CONFIG_FILE
+from transformers.utils import cached_file
 
 from openrlhf.utils.config import hierarchize
 from openrlhf.utils.utils import convert_to_torch_dtype
@@ -12,7 +14,10 @@ def apply_lora(model_name_or_path, lora_path, output_path, is_rm, param_dtype):
     model_cls = AutoModelForCausalLM if not is_rm else AutoModelForSequenceClassification
     torch_dtype = convert_to_torch_dtype(param_dtype)
     base = model_cls.from_pretrained(model_name_or_path, torch_dtype=torch_dtype, low_cpu_mem_usage=True)
-    base_tokenizer = AutoTokenizer.from_pretrained(model_name_or_path)
+    tokenizer_path = model_name_or_path
+    if not is_rm and cached_file(lora_path, TOKENIZER_CONFIG_FILE, _raise_exceptions_for_missing_entries=False):
+        tokenizer_path = lora_path
+    tokenizer = AutoTokenizer.from_pretrained(tokenizer_path, config=base.config)
 
     print(f"Loading the LoRA adapter from {lora_path}")
     # apply lora to transformer
@@ -27,7 +32,7 @@ def apply_lora(model_name_or_path, lora_path, output_path, is_rm, param_dtype):
 
     print(f"Saving the complete model to {output_path}")
     base.save_pretrained(output_path)
-    base_tokenizer.save_pretrained(output_path)
+    tokenizer.save_pretrained(output_path)
 
 
 if __name__ == "__main__":
