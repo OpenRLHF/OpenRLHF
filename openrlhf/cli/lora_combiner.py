@@ -17,7 +17,7 @@ def apply_lora(model_name_or_path, lora_path, output_path, is_rm, param_dtype):
     tokenizer_path = model_name_or_path
     if not is_rm and cached_file(lora_path, TOKENIZER_CONFIG_FILE, _raise_exceptions_for_missing_entries=False):
         tokenizer_path = lora_path
-    tokenizer = AutoTokenizer.from_pretrained(tokenizer_path)
+    tokenizer = AutoTokenizer.from_pretrained(tokenizer_path, config=base.config)
 
     print(f"Loading the LoRA adapter from {lora_path}")
     # apply lora to transformer

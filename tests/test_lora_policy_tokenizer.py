@@ -1,4 +1,5 @@
 import pytest
+from huggingface_hub import constants
 from peft import LoraConfig, get_peft_model
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
@@ -8,7 +9,8 @@ from openrlhf.cli.lora_combiner import apply_lora
 
 
 @pytest.mark.parametrize("save_tokenizer", [True, False], ids=["training-tokenizer", "weights-only"])
-def test_policy_merge_preserves_tokenizer(tmp_path, save_tokenizer):
+@pytest.mark.parametrize("cached", [False, True], ids=["local", "hub-cache"])
+def test_policy_merge_preserves_tokenizer(tmp_path, monkeypatch, save_tokenizer, cached):
     base_path, adapter_path, output_path = (tmp_path / name for name in ("base", "adapter", "merged"))
     config = LlamaConfig(vocab_size=4, hidden_size=8, intermediate_size=16, num_hidden_layers=1, num_attention_heads=2)
     model = LlamaForCausalLM(config)
@@ -25,7 +27,21 @@ def test_policy_merge_preserves_tokenizer(tmp_path, save_tokenizer):
         tokenizer.pad_token = tokenizer.eos_token
         tokenizer.save_pretrained(adapter_path)
 
-    apply_lora(str(base_path), str(adapter_path), str(output_path), is_rm=False, param_dtype="fp16")
+    adapter_id = str(adapter_path)
+    if cached:
+        # A PEFT checkpoint can include its tokenizer without a copy of the base model config.
+        adapter_id = "test/policy-adapter"
+        cache = tmp_path / "hub"
+        storage = cache / "models--test--policy-adapter"
+        commit = "a" * 40
+        (storage / "refs").mkdir(parents=True)
+        (storage / "refs" / "main").write_text(commit)
+        (storage / "snapshots").mkdir()
+        adapter_path.rename(storage / "snapshots" / commit)
+        monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
+        monkeypatch.setattr(constants, "HF_HUB_CACHE", str(cache))
+
+    apply_lora(str(base_path), adapter_id, str(output_path), is_rm=False, param_dtype="fp16")
 
     exported = AutoTokenizer.from_pretrained(output_path)
     messages = [{"role": "user", "content": "hello"}]
