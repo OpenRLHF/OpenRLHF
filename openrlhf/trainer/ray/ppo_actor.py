@@ -350,7 +350,13 @@ class ActorPPOTrainer(ABC):
             else:
                 kl = torch.zeros_like(action_log_probs)
                 logprobs_diff = torch.zeros_like(action_log_probs)
-            kl_loss = aggregate_loss(kl, experience.action_mask, **loss_batch_info)
+            # Same aggregation as the policy loss, so --actor.loss_agg_mode applies to the whole objective.
+            kl_loss = aggregate_loss(
+                kl,
+                experience.action_mask,
+                token_level_loss=self.args.actor.loss_agg_mode == "token-mean",
+                **loss_batch_info,
+            )
             logprobs_diff = masked_mean(logprobs_diff, experience.action_mask)
             experience.info["kl"] = kl_loss.detach()
             experience.info["logprobs_diff"] = logprobs_diff.detach()
@@ -369,6 +375,7 @@ class ActorPPOTrainer(ABC):
             entropy_loss = aggregate_loss(
                 output.entropy[:, -experience.action_mask.shape[1] :],
                 experience.action_mask,
+                token_level_loss=self.args.actor.loss_agg_mode == "token-mean",
                 **loss_batch_info,
             )
             if self.args.actor.entropy_coef != 0:

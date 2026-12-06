@@ -440,8 +440,8 @@ if __name__ == "__main__":
         type=str,
         default="token-mean",
         choices=["token-mean", "seq-mean-token-mean"],
-        help="Policy-loss aggregation: token-mean (global token mean) or seq-mean-token-mean (every sequence weighs "
-        "the same).",
+        help="Actor-loss aggregation (policy, KL and entropy terms): token-mean (global token mean) or "
+        "seq-mean-token-mean (every sequence weighs the same).",
     )
     parser.add_argument(
         "--algo.kl.estimator",
