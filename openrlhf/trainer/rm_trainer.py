@@ -143,15 +143,30 @@ class RewardModelTrainer(ABC):
             self.model.train()
             device = next(self.model.parameters()).device
             for data in self.train_dataloader:
-                chosen_ids, c_mask, reject_ids, r_mask, margin = data
+                if len(data) == 7:
+                    chosen_ids, c_mask, reject_ids, r_mask, margin, chosen_mm_inputs, reject_mm_inputs = data
+                else:
+                    chosen_ids, c_mask, reject_ids, r_mask, margin = data
+                    chosen_mm_inputs = reject_mm_inputs = None
                 chosen_ids = chosen_ids.squeeze(1).to(device)
                 c_mask = c_mask.squeeze(1).to(device)
                 reject_ids = reject_ids.squeeze(1).to(device)
                 r_mask = r_mask.squeeze(1).to(device)
 
-                chosen_reward, reject_reward, aux_loss = self.concatenated_forward(
-                    self.model, chosen_ids, c_mask, reject_ids, r_mask
-                )
+                if chosen_mm_inputs is not None or reject_mm_inputs is not None:
+                    chosen_reward, reject_reward, aux_loss = self.concatenated_forward(
+                        self.model,
+                        chosen_ids,
+                        c_mask,
+                        reject_ids,
+                        r_mask,
+                        chosen_mm_inputs=chosen_mm_inputs,
+                        reject_mm_inputs=reject_mm_inputs,
+                    )
+                else:
+                    chosen_reward, reject_reward, aux_loss = self.concatenated_forward(
+                        self.model, chosen_ids, c_mask, reject_ids, r_mask
+                    )
 
                 if self.margin_loss:
                     margin = torch.tensor(margin).to(device)
@@ -258,15 +273,30 @@ class RewardModelTrainer(ABC):
             num_samples = 0
             device = next(self.model.parameters()).device
             for data in eval_dataloader:
-                chosen_ids, c_mask, reject_ids, r_mask, margin = data
+                if len(data) == 7:
+                    chosen_ids, c_mask, reject_ids, r_mask, margin, chosen_mm_inputs, reject_mm_inputs = data
+                else:
+                    chosen_ids, c_mask, reject_ids, r_mask, margin = data
+                    chosen_mm_inputs = reject_mm_inputs = None
                 chosen_ids = chosen_ids.squeeze(1).to(device)
                 c_mask = c_mask.squeeze(1).to(device)
                 reject_ids = reject_ids.squeeze(1).to(device)
                 r_mask = r_mask.squeeze(1).to(device)
 
-                chosen_reward, reject_reward, _ = self.concatenated_forward(
-                    self.model, chosen_ids, c_mask, reject_ids, r_mask
-                )
+                if chosen_mm_inputs is not None or reject_mm_inputs is not None:
+                    chosen_reward, reject_reward, _ = self.concatenated_forward(
+                        self.model,
+                        chosen_ids,
+                        c_mask,
+                        reject_ids,
+                        r_mask,
+                        chosen_mm_inputs=chosen_mm_inputs,
+                        reject_mm_inputs=reject_mm_inputs,
+                    )
+                else:
+                    chosen_reward, reject_reward, _ = self.concatenated_forward(
+                        self.model, chosen_ids, c_mask, reject_ids, r_mask
+                    )
 
                 if self.margin_loss:
                     margin = torch.tensor(margin).to(device)
@@ -318,14 +348,28 @@ class RewardModelTrainer(ABC):
                         self._tensorboard.add_scalar(f"eval/{k}", v, steps)
         self.model.train()  # reset model state
 
-    def concatenated_forward(self, model, chosen_ids, c_mask, reject_ids, r_mask):
+    def concatenated_forward(
+        self, model, chosen_ids, c_mask, reject_ids, r_mask, chosen_mm_inputs=None, reject_mm_inputs=None
+    ):
         """Run the given model on the given batch of inputs, concatenating the chosen and rejected inputs together.
 
         We do this to avoid doing two forward passes, because it's faster for FSDP.
         """
         input_ids, att_masks = self.concatenated_inputs(chosen_ids, c_mask, reject_ids, r_mask)
+        mm_inputs = {}
+        if chosen_mm_inputs is not None or reject_mm_inputs is not None:
+            from openrlhf.utils.vlm_utils import merge_mm_train_inputs
+
+            mm_inputs = merge_mm_train_inputs(
+                (chosen_mm_inputs or []) + (reject_mm_inputs or []),
+                input_ids.device,
+            )
         all_values, output = model(
-            input_ids, attention_mask=att_masks, return_output=True, ring_attn_group=self.strategy.ring_attn_group
+            input_ids,
+            attention_mask=att_masks,
+            return_output=True,
+            ring_attn_group=self.strategy.ring_attn_group,
+            **mm_inputs,
         )
         chosen_rewards = all_values[: chosen_ids.shape[0]]
         rejected_rewards = all_values[chosen_ids.shape[0] :]
@@ -353,11 +397,14 @@ class RewardModelTrainer(ABC):
                     [pad_value * torch.ones(*pad_size, dtype=tensor.dtype, device=tensor.device), tensor], dim=dim
                 )
 
+        pad_token_id = getattr(self.tokenizer, "pad_token_id", None)
+        if pad_token_id is None and hasattr(self.tokenizer, "tokenizer"):
+            pad_token_id = self.tokenizer.tokenizer.pad_token_id
         max_length = max(chosen_ids.shape[1], reject_ids.shape[1])
         inputs_ids = torch.cat(
             (
-                pad_to_length(chosen_ids, max_length, self.tokenizer.pad_token_id),
-                pad_to_length(reject_ids, max_length, self.tokenizer.pad_token_id),
+                pad_to_length(chosen_ids, max_length, pad_token_id),
+                pad_to_length(reject_ids, max_length, pad_token_id),
             ),
             dim=0,
         )

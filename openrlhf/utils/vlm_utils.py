@@ -168,3 +168,56 @@ def merge_mm_train_inputs(mm_train_inputs_list: list, device) -> Dict[str, torch
                 merged.setdefault(key, []).append(val if isinstance(val, torch.Tensor) else torch.tensor(val))
 
     return {k: torch.cat(v, dim=0).to(device) for k, v in merged.items()} if merged else {}
+
+
+def get_media_token_ids(processor) -> set[int]:
+    """Return image/video placeholder token IDs registered on a VLM processor or its tokenizer."""
+    inner = getattr(processor, "tokenizer", processor)
+    media_ids: set[int] = set()
+    for obj in (processor, inner):
+        for attr in ("image_token_id", "video_token_id"):
+            tid = getattr(obj, attr, None)
+            if isinstance(tid, int):
+                media_ids.add(tid)
+        for tok_attr in ("image_token", "video_token"):
+            tok_str = getattr(obj, tok_attr, None)
+            if isinstance(tok_str, str) and hasattr(inner, "convert_tokens_to_ids"):
+                tid = inner.convert_tokens_to_ids(tok_str)
+                if isinstance(tid, int) and tid != getattr(inner, "unk_token_id", None):
+                    media_ids.add(tid)
+    return media_ids
+
+
+def truncate_vlm_token_ids(
+    token_ids: List[int],
+    max_length: int,
+    eos_token_id: Optional[int],
+    media_token_ids: set[int],
+    ensure_eos: bool = True,
+) -> List[int]:
+    """Truncate a VLM token sequence without cutting through media placeholder tokens.
+
+    Slicing off any image/video placeholder token desynchronizes `input_ids` from the
+    pre-computed `pixel_values` tensor and crashes VLM forward passes. Raises a clear
+    `ValueError` instead of corrupting alignment when `max_length` cannot fit the media
+    placeholders.
+    """
+    if max_length <= 0:
+        raise ValueError(f"max_length must be positive, got {max_length}")
+    ids = list(token_ids)
+    if len(ids) > max_length:
+        dropped = ids[max_length:]
+        if media_token_ids and any(tid in media_token_ids for tid in dropped):
+            raise ValueError(
+                f"max_length={max_length} truncates media placeholder tokens (sequence length {len(ids)}); "
+                "increase --data.max_len so image/video tokens stay aligned with pixel_values."
+            )
+        ids = ids[:max_length]
+    if ensure_eos and eos_token_id is not None and ids:
+        if media_token_ids and ids[-1] in media_token_ids:
+            raise ValueError(
+                f"max_length={max_length} leaves no room for EOS after media placeholder tokens "
+                f"(sequence length {len(token_ids)}); increase --data.max_len."
+            )
+        ids[-1] = eos_token_id
+    return ids
