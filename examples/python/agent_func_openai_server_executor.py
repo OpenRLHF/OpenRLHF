@@ -107,10 +107,22 @@ class AgentExecutor(AgentExecutorBase):
 
             session_id = body.get("session_id", uuid4().hex)
             max_tokens = body.get("max_tokens", executor.sampling_params.max_tokens)
-            temperature = body.get("temperature", executor.sampling_params.temperature)
-            top_p = body.get("top_p", executor.sampling_params.top_p)
-            include_logprobs = body.get("logprobs", False)
-            top_logprobs = body.get("top_logprobs", 1)
+            temperature = executor.sampling_params.temperature
+            top_p = executor.sampling_params.top_p
+            include_logprobs = bool(body.get("logprobs", False))
+            top_logprobs = body.get("top_logprobs")
+            if top_logprobs is None:
+                top_logprobs = 1
+
+            need_trace_logprobs = executor.sampling_params.logprobs is not None
+            if include_logprobs and need_trace_logprobs:
+                engine_logprobs = max(top_logprobs, executor.sampling_params.logprobs)
+            elif include_logprobs:
+                engine_logprobs = top_logprobs
+            elif need_trace_logprobs:
+                engine_logprobs = executor.sampling_params.logprobs
+            else:
+                engine_logprobs = None
 
             # Session-aware delta tokenization: only new feedback is tokenized
             prompt_text = _apply_chat_template(executor.hf_tokenizer, messages, add_generation_prompt=True)
@@ -139,7 +151,7 @@ class AgentExecutor(AgentExecutorBase):
                 max_tokens=min(max_tokens, remaining),
                 temperature=temperature,
                 top_p=top_p,
-                logprobs=top_logprobs if include_logprobs else None,
+                logprobs=engine_logprobs,
             )
             output = await executor.llm_engine.generate(prompt_token_ids, sp)
             gen = output.outputs[0]
@@ -148,29 +160,30 @@ class AgentExecutor(AgentExecutorBase):
 
             executor._session_buffers[session_id] = prompt_token_ids + gen_ids
 
-            # Build OpenAI-format logprobs and trace logprobs in one pass
-            logprobs_content = None
+            # Build trace logprobs whenever the executor or client requested logprobs,
+            # and return OpenAI-format logprobs only if the client requested them.
+            logprobs_content = [] if (include_logprobs and gen.logprobs) else None
             trace_logprobs = None
-            if include_logprobs and gen.logprobs:
-                logprobs_content = []
+            if (need_trace_logprobs or include_logprobs) and gen.logprobs:
                 trace_logprobs = []
                 for i, lp_dict in enumerate(gen.logprobs):
                     tid = gen_ids[i]
                     token_lp = lp_dict.get(tid)
-                    lp_val = token_lp.logprob if token_lp else 0.0
+                    lp_val = token_lp.logprob if token_lp is not None else 0.0
                     trace_logprobs.append(lp_val)
-                    logprobs_content.append(
-                        {
-                            "token": executor.hf_tokenizer.decode([tid]),
-                            "logprob": lp_val,
-                            "bytes": None,
-                            "token_id": tid,
-                            "top_logprobs": [
-                                {"token": executor.hf_tokenizer.decode([t]), "token_id": t, "logprob": lp.logprob}
-                                for t, lp in lp_dict.items()
-                            ],
-                        }
-                    )
+                    if logprobs_content is not None:
+                        logprobs_content.append(
+                            {
+                                "token": executor.hf_tokenizer.decode([tid]),
+                                "logprob": lp_val,
+                                "bytes": None,
+                                "token_id": tid,
+                                "top_logprobs": [
+                                    {"token": executor.hf_tokenizer.decode([t]), "token_id": t, "logprob": lp.logprob}
+                                    for t, lp in lp_dict.items()
+                                ],
+                            }
+                        )
 
             trace = {
                 "prompt_token_ids": prompt_token_ids,
@@ -191,7 +204,7 @@ class AgentExecutor(AgentExecutorBase):
                         "index": 0,
                         "message": {"role": "assistant", "content": gen_text},
                         "finish_reason": gen.finish_reason or "stop",
-                        "logprobs": {"content": logprobs_content} if logprobs_content else None,
+                        "logprobs": {"content": logprobs_content} if logprobs_content is not None else None,
                     }
                 ],
                 "usage": {
@@ -224,7 +237,8 @@ class AgentExecutor(AgentExecutorBase):
         Override for multi-turn workflows. Default: single-turn completion.
 
         Use self.client with extra_body={"session_id": session_id} so traces
-        are accumulated for RL training.
+        are accumulated for RL training. The server enforces self.sampling_params
+        (temperature, top_p, and rollout logprobs when configured) automatically.
         """
         await self.client.chat.completions.create(
             model=self.model_name,

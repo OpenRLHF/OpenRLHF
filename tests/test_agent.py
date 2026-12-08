@@ -156,3 +156,134 @@ def test_multiturn_truncation_reaches_reward_penalty(agent_modules, finish_reaso
         expected_reward = penalty_coef if penalty_coef < 0 else expected_reward * penalty_coef
     assert count == int(expected_truncated)
     assert experience.rewards.item() == expected_reward
+
+
+@pytest.mark.parametrize("executor_logprobs", [None, 1])
+@pytest.mark.parametrize("client_requests_logprobs", [False, True])
+def test_openai_server_executor_records_rollout_logprobs_and_enforces_sampling_params(
+    monkeypatch, executor_logprobs, client_requests_logprobs
+):
+    routes = {}
+
+    class StubFastAPI:
+        def get(self, path):
+            def decorator(fn):
+                routes[("GET", path)] = fn
+                return fn
+
+            return decorator
+
+        def post(self, path):
+            def decorator(fn):
+                routes[("POST", path)] = fn
+                return fn
+
+            return decorator
+
+    class StubHTTPException(Exception):
+        def __init__(self, status_code, detail):
+            super().__init__(detail)
+            self.status_code = status_code
+            self.detail = detail
+
+    class StubSamplingParams:
+        def __init__(self, **kwargs):
+            self.__dict__.update(kwargs)
+
+    monkeypatch.setitem(sys.modules, "openrlhf.utils.logging_utils", SimpleNamespace(init_logger=logging.getLogger))
+    monkeypatch.setitem(
+        sys.modules,
+        "fastapi",
+        SimpleNamespace(FastAPI=StubFastAPI, HTTPException=StubHTTPException, Request=object),
+    )
+    monkeypatch.setitem(sys.modules, "uvicorn", SimpleNamespace(run=lambda *a, **kw: None))
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(AsyncOpenAI=MagicMock()))
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(SamplingParams=StubSamplingParams))
+
+    root = Path(__file__).resolve().parents[1]
+    agent_spec = importlib.util.spec_from_file_location("_openrlhf_utils_agent", root / "openrlhf" / "utils" / "agent.py")
+    agent_mod = importlib.util.module_from_spec(agent_spec)
+    agent_spec.loader.exec_module(agent_mod)
+    monkeypatch.setitem(sys.modules, "openrlhf.utils.agent", agent_mod)
+
+    exec_path = root / "examples" / "python" / "agent_func_openai_server_executor.py"
+    spec = importlib.util.spec_from_file_location("_agent_func_openai_server_executor", exec_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "urlopen", lambda *a, **kw: None)
+
+    recorded_sp = []
+
+    class FakeEngine:
+        async def generate(self, prompt_token_ids, sp):
+            recorded_sp.append(sp)
+            logprobs = (
+                [{101: SimpleNamespace(logprob=-0.25)}, {102: SimpleNamespace(logprob=-0.75)}]
+                if sp.logprobs is not None
+                else None
+            )
+            return SimpleNamespace(
+                outputs=[
+                    SimpleNamespace(
+                        text="ok",
+                        token_ids=[101, 102],
+                        finish_reason="stop",
+                        logprobs=logprobs,
+                    )
+                ]
+            )
+
+    class FakeTokenizer:
+        name_or_path = "mock-policy"
+
+        def encode(self, text, add_special_tokens=False):
+            return [ord(c) for c in text[:4]]
+
+        def decode(self, ids):
+            return "".join(chr(i) if i < 128 else "?" for i in ids)
+
+    executor = mod.AgentExecutor()
+    executor.sampling_params = SimpleNamespace(
+        max_tokens=16,
+        temperature=0.8,
+        top_p=0.95,
+        logprobs=executor_logprobs,
+    )
+    executor.max_length = 128
+    executor._init_server(FakeEngine(), FakeTokenizer())
+
+    handler = routes[("POST", "/v1/chat/completions")]
+    session_id = "sess-1477"
+
+    class FakeRequest:
+        async def json(self):
+            payload = {
+                "model": "mock-policy",
+                "messages": [{"role": "user", "content": "hi"}],
+                "session_id": session_id,
+                # Conflicting client sampling values must not override rollout sampling params
+                "temperature": 0.1,
+                "top_p": 0.5,
+            }
+            if client_requests_logprobs:
+                payload["logprobs"] = True
+                payload["top_logprobs"] = 2
+            return payload
+
+    resp = asyncio.run(handler(FakeRequest()))
+    assert len(recorded_sp) == 1
+    assert recorded_sp[0].temperature == 0.8
+    assert recorded_sp[0].top_p == 0.95
+
+    if client_requests_logprobs:
+        assert resp["choices"][0]["logprobs"] is not None
+        assert [item["logprob"] for item in resp["choices"][0]["logprobs"]["content"]] == [-0.25, -0.75]
+    else:
+        assert resp["choices"][0]["logprobs"] is None
+
+    stitched = executor._stitch_session(session_id, "hi", "label", executor.sampling_params, {"reward": 1.0})
+    if executor_logprobs is not None:
+        start, end = stitched["action_ranges"][0]
+        assert stitched["rollout_log_probs"][start:end] == [-0.25, -0.75]
+    else:
+        assert stitched["rollout_log_probs"] is None
