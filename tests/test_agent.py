@@ -201,7 +201,9 @@ def test_openai_server_executor_records_rollout_logprobs_and_enforces_sampling_p
     monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(SamplingParams=StubSamplingParams))
 
     root = Path(__file__).resolve().parents[1]
-    agent_spec = importlib.util.spec_from_file_location("_openrlhf_utils_agent", root / "openrlhf" / "utils" / "agent.py")
+    agent_spec = importlib.util.spec_from_file_location(
+        "_openrlhf_utils_agent", root / "openrlhf" / "utils" / "agent.py"
+    )
     agent_mod = importlib.util.module_from_spec(agent_spec)
     agent_spec.loader.exec_module(agent_mod)
     monkeypatch.setitem(sys.modules, "openrlhf.utils.agent", agent_mod)
