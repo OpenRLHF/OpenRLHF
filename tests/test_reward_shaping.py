@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from tests.test_agent import agent_modules  # noqa: F401
-from tests.test_experience import Experience
+from tests.test_experience import Experience, _experience_module
 from tests.test_loss_aggregation import _loss_module
 
 
@@ -271,6 +271,31 @@ def test_static_rollout_split_gives_every_rank_the_same_number_of_batches(
     assert [i for b in batches for i in b.index] == list(range(num_samples))
     if num_samples % (micro_batch_size * num_actors) == 0:
         assert all(len(b.index) == micro_batch_size for b in batches)
+
+
+def test_rollout_split_keeps_info_aligned_when_extra_logs_differ(maker_module, monkeypatch):
+    # A multi-turn agent that logs only on its final turn returns no extra_logs for an
+    # episode cut short by the token budget, so the samples carry different info keys.
+    monkeypatch.setattr(maker_module, "ceildiv", lambda a, b: -(a // -b), raising=False)
+    maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
+    maker.tokenizer = SimpleNamespace(pad_token_id=0)
+    maker.args = SimpleNamespace(
+        train=SimpleNamespace(dynamic_batch_enable=False),
+        actor=SimpleNamespace(num_nodes=1, num_gpus_per_node=1),
+        ds=SimpleNamespace(ring_attn_size=1, tensor_parallel_size=1),
+        rollout=SimpleNamespace(micro_batch_size=4),
+    )
+    extra_logs = [{"step_count": torch.tensor([3.0])}, {}, {"step_count": torch.tensor([2.0])}, {}]
+    samples = [
+        Experience(sequences=torch.tensor([[i]]), info={"reward": torch.tensor([float(i)]), **logs})
+        for i, logs in enumerate(extra_logs)
+    ]
+
+    (batch,) = maker.split_rollout_samples(samples)
+
+    assert all(len(value) == len(batch.sequences) for value in batch.info.values())
+    torch.testing.assert_close(batch.info["reward"], torch.tensor([0.0, 1.0, 2.0, 3.0]))
+    assert len(_experience_module.split_experience_batch(batch)) == 4
 
 
 @pytest.mark.parametrize("gamma", [0.0, 0.5, 0.95, 1.0])
