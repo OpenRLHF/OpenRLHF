@@ -46,8 +46,12 @@ class RemoteExperienceMaker:
         self.kl_ctl = kl_controller
 
     def split_rollout_samples(self, rollout_samples):
+        # Custom extra_logs can differ per sample (e.g. an agent that logs only on its final
+        # turn). Batched info must hold one value per sample, so keep the keys all samples share.
+        shared_keys = set.intersection(*(set(sample.info) for sample in rollout_samples))
         for i, sample in enumerate(rollout_samples):
             sample.index = [i]
+            sample.info = {key: value for key, value in sample.info.items() if key in shared_keys}
 
         samples_list = []
         effective_actor_num = (
