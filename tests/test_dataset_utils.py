@@ -54,6 +54,20 @@ def test_local_jsonl_loads_with_dpo_eval_split(tmp_path, dataset_utils):
     assert result.to_dict() == {"chosen": ["yes"], "rejected": ["no"]}
 
 
+@pytest.mark.parametrize("source_format", ["{file}", "json@{directory}"])
+def test_blending_datasets_preserves_at_sign_in_local_paths(tmp_path, dataset_utils, source_format):
+    directory = tmp_path / "snapshot@v2"
+    directory.mkdir()
+    path = directory / "train.jsonl"
+    path.write_text('{"text": "from snapshot"}\n', encoding="utf-8")
+    source = source_format.format(file=path, directory=directory)
+    strategy = SimpleNamespace(args=SimpleNamespace(use_ms=False), print=lambda *args: None, is_rank_0=lambda: False)
+
+    result = dataset_utils.blending_datasets(source, strategy=strategy)
+
+    assert result.to_dict() == {"text": ["from snapshot"]}
+
+
 def test_missing_named_split_reports_available_splits(tmp_path, dataset_utils):
     fold = Dataset.from_dict({"text": ["example"]})
     path = tmp_path / "dataset"
