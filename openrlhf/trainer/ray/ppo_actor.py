@@ -3,7 +3,7 @@ import os
 from abc import ABC
 from dataclasses import fields
 from functools import cached_property
-from typing import Dict, Iterator, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Dict, Iterator, List, Optional, Tuple, Union
 
 import deepspeed
 import ray
@@ -12,15 +12,6 @@ import torch.distributed
 from torch.optim import Optimizer
 from torch.utils.data import DataLoader
 from tqdm import tqdm
-from vllm.distributed.weight_transfer import (
-    ParamMeta,
-    RayVLLMWeightSyncClient,
-    WeightSource,
-    WeightTransferTrainerFactory,
-)
-from vllm.distributed.weight_transfer.ipc_engine import IPCTrainerInitInfo
-from vllm.distributed.weight_transfer.nccl_engine import NCCLTrainerInitInfo
-from vllm.utils.network_utils import get_open_port
 
 from openrlhf.models import Actor, PolicyLoss, aggregate_loss
 from openrlhf.models.utils import compute_approx_kl, masked_mean
@@ -42,6 +33,14 @@ logger = init_logger(__name__)
 
 from .launcher import BaseModelActor
 
+if TYPE_CHECKING:
+    from vllm.distributed.weight_transfer import ParamMeta
+
+try:
+    from vllm.distributed.weight_transfer import WeightSource
+except ImportError:
+    WeightSource = object
+
 
 class ActorWeights(WeightSource):
     """The actor's weights as a weight sync sends them: full tensors under their parameter names."""
@@ -51,7 +50,9 @@ class ActorWeights(WeightSource):
         self.ds_args = ds_args
 
     @cached_property
-    def metadata(self) -> List[ParamMeta]:
+    def metadata(self) -> List["ParamMeta"]:
+        from vllm.distributed.weight_transfer import ParamMeta
+
         # Read off one pass over the weights, so it cannot disagree with what iter_full sends: vLLM
         # sizes its receive buffers from this list, and a disagreement hangs the transfer.
         return [ParamMeta(name, weight.dtype, tuple(weight.shape)) for name, weight in self.iter_full()]
@@ -149,6 +150,11 @@ class ActorPPOTrainer(ABC):
             [    0,      1, 2, 3, 4,  5, 6, 7, 8,  9, 10, 11, 12]
             |ds rank 0 |  engine-0  |  engine-1  |   engine-2   |
         """
+        from vllm.distributed.weight_transfer import RayVLLMWeightSyncClient, WeightTransferTrainerFactory
+        from vllm.distributed.weight_transfer.ipc_engine import IPCTrainerInitInfo
+        from vllm.distributed.weight_transfer.nccl_engine import NCCLTrainerInitInfo
+        from vllm.utils.network_utils import get_open_port
+
         args = self.strategy.args
         rank = torch.distributed.get_rank()
         source = ActorWeights(self.actor, args.ds)
@@ -553,6 +559,11 @@ class PolicyModelActor(BaseModelActor):
         return status
 
     def save_model(self):
+        from vllm.distributed.weight_transfer import RayVLLMWeightSyncClient, WeightTransferTrainerFactory
+        from vllm.distributed.weight_transfer.ipc_engine import IPCTrainerInitInfo
+        from vllm.distributed.weight_transfer.nccl_engine import NCCLTrainerInitInfo
+        from vllm.utils.network_utils import get_open_port
+
         args = self.strategy.args
 
         # save model checkpoint after fitting on only rank0
@@ -606,6 +617,11 @@ class PolicyModelActor(BaseModelActor):
         offload_deepspeed_states(self.actor.model)
 
     def save_checkpoint(self, tag, client_states=None, metric_value=None, metric_key=None):
+        from vllm.distributed.weight_transfer import RayVLLMWeightSyncClient, WeightTransferTrainerFactory
+        from vllm.distributed.weight_transfer.ipc_engine import IPCTrainerInitInfo
+        from vllm.distributed.weight_transfer.nccl_engine import NCCLTrainerInitInfo
+        from vllm.utils.network_utils import get_open_port
+
         args = self.strategy.args
         client_states = client_states or {}
         if not self.disable_ds_ckpt:
