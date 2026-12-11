@@ -262,6 +262,14 @@ class DPOTrainer(ABC):
             acc_sum = 0
             loss_sum = 0
             num_samples = 0
+            real_samples = None
+            sampler = getattr(eval_dataloader, "sampler", None)
+            if isinstance(sampler, DistributedSampler) and not sampler.drop_last:
+                # The sampler appends padding before taking each rank's strided slice.
+                real_samples = max(
+                    0,
+                    len(range(sampler.rank, len(sampler.dataset), sampler.num_replicas)) - sampler.consumed_indicies,
+                )
             device = next(self.model.parameters()).device
             for data in eval_dataloader:
                 chosen_ids, c_mask, reject_ids, r_mask, prompt_id_lens = data
@@ -278,23 +286,31 @@ class DPOTrainer(ABC):
                         self.ref_model, chosen_ids, c_mask, reject_ids, r_mask, prompt_id_lens
                     )
 
-                loss, chosen_reward, reject_reward = self.loss_fn(
-                    chosen_logps, rejected_logps, reference_chosen_logps, reference_rejected_logps
-                )
-                batch_size = chosen_reward.numel()
-                acc_sum += (chosen_reward > reject_reward).sum().item()
-                loss_sum += loss.item() * batch_size
-                num_samples += batch_size
+                # Keep every forward for distributed synchronization. Only real pairs contribute to metrics.
+                batch_size = chosen_logps.numel()
+                if real_samples is not None:
+                    batch_size = min(batch_size, real_samples - num_samples)
+                if batch_size:
+                    loss, chosen_reward, reject_reward = self.loss_fn(
+                        chosen_logps[:batch_size],
+                        rejected_logps[:batch_size],
+                        reference_chosen_logps[:batch_size],
+                        reference_rejected_logps[:batch_size],
+                    )
+                    acc_sum += (chosen_reward > reject_reward).sum().item()
+                    loss_sum += loss.item() * batch_size
+                    num_samples += batch_size
                 step_bar.update()
 
-            logs = {
-                "eval_loss": loss_sum / num_samples,
-                "acc_mean": acc_sum / num_samples,
-            }
-            logs = self.strategy.all_reduce(logs)
-            step_bar.set_postfix(logs)
-
+            totals = self.strategy.all_reduce(
+                {"loss_sum": loss_sum, "acc_sum": acc_sum, "num_samples": num_samples}, op="sum"
+            )
             if self.strategy.is_rank_0():
+                logs = {
+                    "eval_loss": totals["loss_sum"] / totals["num_samples"],
+                    "acc_mean": totals["acc_sum"] / totals["num_samples"],
+                }
+                step_bar.set_postfix(logs)
                 if self._wandb is not None:
                     logs = {"eval/%s" % k: v for k, v in {**logs, "global_step": steps}.items()}
                     self._wandb.log(logs)
