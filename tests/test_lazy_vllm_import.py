@@ -35,7 +35,9 @@ def _stub_ray_deps(monkeypatch):
             "openrlhf.models.utils", compute_approx_kl=lambda *a, **k: None, masked_mean=lambda *a, **k: None
         ),
         "openrlhf.trainer.ppo_utils": _make_stub("openrlhf.trainer.ppo_utils", NaiveReplayBuffer=object),
-        "openrlhf.trainer.ppo_utils.experience": _make_stub("openrlhf.trainer.ppo_utils.experience", Experience=object),
+        "openrlhf.trainer.ppo_utils.experience": _make_stub(
+            "openrlhf.trainer.ppo_utils.experience", Experience=object
+        ),
         "openrlhf.utils": _make_stub("openrlhf.utils", get_tokenizer=lambda *a, **k: None),
         "openrlhf.utils.distributed_util": _make_stub(
             "openrlhf.utils.distributed_util", torch_dist_barrier_and_cuda_sync=lambda: None

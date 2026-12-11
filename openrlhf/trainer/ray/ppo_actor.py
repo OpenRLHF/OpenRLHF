@@ -559,10 +559,7 @@ class PolicyModelActor(BaseModelActor):
         return status
 
     def save_model(self):
-        from vllm.distributed.weight_transfer import RayVLLMWeightSyncClient, WeightTransferTrainerFactory
-        from vllm.distributed.weight_transfer.ipc_engine import IPCTrainerInitInfo
-        from vllm.distributed.weight_transfer.nccl_engine import NCCLTrainerInitInfo
-        from vllm.utils.network_utils import get_open_port
+        pass
 
         args = self.strategy.args
 
@@ -617,10 +614,7 @@ class PolicyModelActor(BaseModelActor):
         offload_deepspeed_states(self.actor.model)
 
     def save_checkpoint(self, tag, client_states=None, metric_value=None, metric_key=None):
-        from vllm.distributed.weight_transfer import RayVLLMWeightSyncClient, WeightTransferTrainerFactory
-        from vllm.distributed.weight_transfer.ipc_engine import IPCTrainerInitInfo
-        from vllm.distributed.weight_transfer.nccl_engine import NCCLTrainerInitInfo
-        from vllm.utils.network_utils import get_open_port
+        pass
 
         args = self.strategy.args
         client_states = client_states or {}
