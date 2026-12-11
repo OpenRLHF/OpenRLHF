@@ -4,12 +4,9 @@ from copy import deepcopy
 from typing import Any, List, Optional
 
 import ray
-import vllm
 from packaging import version
 from ray.util.placement_group import placement_group
 from ray.util.scheduling_strategies import PlacementGroupSchedulingStrategy
-from vllm.inputs import TokensPrompt
-from vllm.utils import random_uuid
 
 from openrlhf.utils.agent import AgentExecutorBase, SingleTurnAgentExecutor
 
@@ -48,6 +45,8 @@ class RolloutRayActor:
             bundle_indices=bundle_indices,
             num_gpus=kwargs.pop("num_gpus"),
         )
+        import vllm
+
         self._configure_vllm_env(version, vllm, kwargs.pop("full_determinism", False))
         self._transfer_rank_offset = kwargs.pop("transfer_rank_offset")
 
@@ -158,6 +157,9 @@ class RolloutRayActor:
             from openrlhf.utils.vlm_utils import dedup_media_tokens
 
             prompt_token_ids = dedup_media_tokens(prompt_token_ids, self._mm_pad_token_ids)
+
+        from vllm.inputs import TokensPrompt
+        from vllm.utils import random_uuid
 
         prompt = TokensPrompt(prompt_token_ids=prompt_token_ids)
         if multi_modal_data:
@@ -292,6 +294,8 @@ def create_vllm_engines(
             actor_kwargs["limit_mm_per_prompt"] = {"image": max_images_per_prompt}
 
         if logprobs_mode:
+            import vllm
+
             actor_kwargs["logprobs_mode"] = logprobs_mode
             actor_kwargs["max_logprobs"] = 1
             assert version.parse(vllm.__version__) > version.parse(
