@@ -359,6 +359,8 @@ class BasePPOTrainer(ABC):
             )
 
             client_states = client_states or {}
+            if isinstance(self.kl_ctl, AdaptiveKLController):
+                client_states["adaptive_kl_coef"] = float(self.kl_ctl.value)
             client_states["best_eval_metric_key"] = metric_key
             client_states["best_eval_metric_value"] = current_value
             client_states["latest_eval_metric_value"] = current_value
@@ -392,6 +394,8 @@ class BasePPOTrainer(ABC):
         # save ckpt
         client_states = client_states or {}
         if global_step % self.args.ckpt.save_steps == 0:
+            if isinstance(self.kl_ctl, AdaptiveKLController):
+                client_states["adaptive_kl_coef"] = float(self.kl_ctl.value)
             client_states["best_eval_metric_key"] = self.best_eval_metric_key
             client_states["best_eval_metric_value"] = self.best_eval_metric_value
             client_states["latest_eval_metric_value"] = self._latest_eval_metric_value
@@ -436,6 +440,9 @@ class BasePPOTrainer(ABC):
             checkpoint_states = ray.get(self.actor_model_group.async_run_method(method_name="get_checkpoint_states"))[
                 0
             ]
+            # The experience maker shares this controller with the trainer.
+            if isinstance(self.kl_ctl, AdaptiveKLController) and "adaptive_kl_coef" in checkpoint_states:
+                self.kl_ctl.value = checkpoint_states["adaptive_kl_coef"]
             logger.info(f"checkpoint_states: {checkpoint_states}")
             return checkpoint_states
         return {
