@@ -171,7 +171,9 @@ def test_constant_rewards_have_finite_zero_group_advantages(maker_module, dtype)
     torch.testing.assert_close(result.advantages, torch.zeros(2, 1))
 
 
-@pytest.mark.parametrize("dtype,gap", [(torch.bfloat16, 1 / 128), (torch.float64, 1e-8)])
+@pytest.mark.parametrize(
+    "dtype,gap", [(torch.bfloat16, 1 / 128), (torch.float32, torch.finfo(torch.float32).eps), (torch.float64, 1e-8)]
+)
 def test_group_advantages_produce_reference_policy_gradient(maker_module, dtype, gap):
     rewards = torch.tensor([1, 1, 1, 1 + gap], dtype=dtype)
     maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
