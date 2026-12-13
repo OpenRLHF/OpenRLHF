@@ -252,10 +252,7 @@ class RewardModelTrainer(ABC):
         )
         self.model.eval()
         with torch.no_grad():
-            acc = 0
-            rewards = []
-            loss_sum = 0
-            num_samples = 0
+            pairs = []
             device = next(self.model.parameters()).device
             for data in eval_dataloader:
                 chosen_ids, c_mask, reject_ids, r_mask, margin = data
@@ -268,25 +265,29 @@ class RewardModelTrainer(ABC):
                     self.model, chosen_ids, c_mask, reject_ids, r_mask
                 )
 
+                columns = [chosen_reward.flatten(), reject_reward.flatten()]
                 if self.margin_loss:
-                    margin = torch.tensor(margin).to(device)
-                else:
-                    margin = None
-
-                loss = self.loss_fn(chosen_reward, reject_reward, margin)
-
-                rewards += [chosen_reward.flatten(), reject_reward.flatten()]
-                batch_size = chosen_reward.numel()
-                acc += (chosen_reward > reject_reward).sum().item()
-                loss_sum += loss.item() * batch_size
-                num_samples += batch_size
+                    columns.append(torch.as_tensor(margin, device=device, dtype=torch.float32).flatten())
+                pairs.append(torch.stack(columns, dim=1))
                 step_bar.update()
 
-            acc_mean = acc / num_samples
-            loss_mean = loss_sum / num_samples
+            pairs = torch.cat(pairs)
+            local_size, width = pairs.shape
+            pairs = self.strategy.all_gather(pairs)
+            sampler = eval_dataloader.sampler
+            if isinstance(sampler, DistributedSampler):
+                # The device mesh is (dp, sp, tp). Keep one copy per DP shard,
+                # undo the sampler's striding and discard its padded tail.
+                replicas = sampler.num_replicas
+                shards = pairs.view(replicas, -1, local_size, width)[:, 0]
+                pairs = shards.transpose(0, 1).reshape(-1, width)
+                pairs = pairs[: len(sampler.dataset) - sampler.consumed_indicies * replicas]
 
-            rewards = torch.cat(rewards).float()
-            rewards = self.strategy.all_gather(rewards)
+            chosen, rejected = pairs[:, 0], pairs[:, 1]
+            margin = pairs[:, 2] if self.margin_loss else None
+            loss_mean = self.loss_fn(chosen, rejected, margin).item()
+            acc_mean = (chosen > rejected).float().mean().item()
+            rewards = pairs[:, :2].flatten().float()
             reward_mean = torch.mean(rewards)
             reward_std = torch.std(rewards).clamp(min=1e-8)
 
@@ -296,13 +297,12 @@ class RewardModelTrainer(ABC):
             unwrap_model.config.mean = reward_mean.item()
             unwrap_model.config.std = reward_std.item()
 
-            bar_dict = {
+            logs = {
                 "eval_loss": loss_mean,
                 "acc_mean": acc_mean,
                 "reward_mean": reward_mean.item(),
                 "reward_std": reward_std.item(),
             }
-            logs = self.strategy.all_reduce(bar_dict)
             step_bar.set_postfix(logs)
 
             histgram = torch.histogram(rewards.cpu(), bins=10, range=(-10, 10), density=True) * 2
