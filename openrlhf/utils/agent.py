@@ -287,26 +287,23 @@ class SingleTurnAgentExecutor(AgentExecutorBase):
             "extra_logs": {},
         }
 
-        # Compute reward/score after generation.
+        # Compute reward/score after generation. Errors propagate: a sample without a reward cannot be batched.
         if self.reward_endpoints:
-            try:
-                query = hf_tokenizer.decode(output["observation_tokens"], skip_special_tokens=False)
-                if self.reward_func:
-                    rewards_info_list = await self._fetch_rewards_via_func([query], [prompt], [label])
-                else:
-                    rewards_info_list = await self._fetch_rewards_via_http([query], [prompt], [label])
-                rewards_info = rewards_info_list[0] if rewards_info_list else None
-                if rewards_info:
-                    score_value = rewards_info.get("scores")
-                    if score_value is None:
-                        score_value = rewards_info.get("rewards")
-                    output.update(
-                        reward=rewards_info.get("rewards"),
-                        scores=score_value,
-                        extra_logs=rewards_info.get("extra_logs") or {},
-                    )
-            except Exception as e:
-                logger.info(f"[SingleTurnExecutor] Failed to fetch reward from remote RM: {e}")
+            query = hf_tokenizer.decode(output["observation_tokens"], skip_special_tokens=False)
+            if self.reward_func:
+                rewards_info_list = await self._fetch_rewards_via_func([query], [prompt], [label])
+            else:
+                rewards_info_list = await self._fetch_rewards_via_http([query], [prompt], [label])
+            rewards_info = rewards_info_list[0] if rewards_info_list else None
+            if rewards_info:
+                score_value = rewards_info.get("scores")
+                if score_value is None:
+                    score_value = rewards_info.get("rewards")
+                output.update(
+                    reward=rewards_info.get("rewards"),
+                    scores=score_value,
+                    extra_logs=rewards_info.get("extra_logs") or {},
+                )
 
         return output
 
