@@ -206,3 +206,24 @@ def test_sampler_top_k_reaches_the_experience_step_axis(agent_modules, executor)
     # The sampled token leads every row with the log-prob the IS path reads.
     assert torch.equal(experience.rollout_top_ids[0, 0][steps], experience.sequences[0, 1:][steps])
     assert torch.equal(experience.rollout_top_log_probs[0, 0], experience.rollout_log_probs[0])
+
+
+def test_single_turn_reward_errors_reach_the_caller(agent_modules, tmp_path):
+    agent = agent_modules[0]
+    reward_file = tmp_path / "reward_func.py"
+    reward_file.write_text("def reward_func(queries, prompts, labels):\n    raise KeyError('missing label')\n")
+
+    class Engine:
+        async def generate(self, token_ids, params, **kwargs):
+            output = SimpleNamespace(token_ids=[65], text="A", finish_reason="stop", logprobs=None)
+            return SimpleNamespace(outputs=[output])
+
+    tokenizer = MagicMock(return_value={"input_ids": torch.tensor([[1, 2]])})
+    tokenizer.decode.return_value = "query"
+    executor = agent.SingleTurnAgentExecutor(str(reward_file))
+    # A sample without a reward cannot be batched with the others, so the
+    # reward function's own error must reach the caller.
+    with pytest.raises(KeyError, match="missing label"):
+        asyncio.run(
+            executor.execute("prompt", "label", SimpleNamespace(max_tokens=4, logprobs=None), 16, tokenizer, Engine())
+        )
