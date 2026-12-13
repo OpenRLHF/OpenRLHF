@@ -230,7 +230,8 @@ class SingleTurnAgentExecutor(AgentExecutorBase):
 
         # Truncate prompt if it's too long to leave room for generation
         max_prompt_length = max_length - effective_params.max_tokens
-        if len(prompt_token_ids) > max_prompt_length:
+        prompt_truncated = len(prompt_token_ids) > max_prompt_length
+        if prompt_truncated:
             if pil_images:
                 raise ValueError(
                     f"VLM prompt length ({len(prompt_token_ids)}) exceeds max_prompt_length ({max_prompt_length}). "
@@ -290,7 +291,12 @@ class SingleTurnAgentExecutor(AgentExecutorBase):
         # Compute reward/score after generation.
         if self.reward_endpoints:
             try:
-                query = hf_tokenizer.decode(output["observation_tokens"], skip_special_tokens=False)
+                if self.reward_func and prompt_truncated:
+                    # Python rewards split the full query at the original prompt.
+                    # A truncated prefix could otherwise be graded as part of the answer.
+                    query = prompt + hf_tokenizer.decode(action_token_ids, skip_special_tokens=False)
+                else:
+                    query = hf_tokenizer.decode(output["observation_tokens"], skip_special_tokens=False)
                 if self.reward_func:
                     rewards_info_list = await self._fetch_rewards_via_func([query], [prompt], [label])
                 else:
