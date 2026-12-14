@@ -220,6 +220,8 @@ def _normalize(expr: str | None) -> str | None:
     expr = re.sub(r",\\! *", "", expr)
     if _str_is_int(expr):
         expr = str(_str_to_int(expr))
+    # Preserve compound exponents before LaTeX conversion or brace removal flattens x^{n+1} into x^n+1.
+    expr = re.sub(r"\^\s*\{([^{}()]*\w\s*[-+*/][^{}()]+)\}", r"^(\1)", expr)
     if "\\" in expr:
         try:
             expr = _parse_latex(expr)
