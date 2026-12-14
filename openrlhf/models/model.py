@@ -309,7 +309,8 @@ def _get_critic_model(base_pretrained_model, base_llm_model, value_head_prefix="
             if self.normalize_reward:
                 values = (values - self.mean) / self.std
 
-            action_values = values[:, -action_mask.shape[1] :] * action_mask.float()
+            # Multiplication by zero would turn masked fp16 overflows into NaNs.
+            action_values = values[:, -action_mask.shape[1] :].float().masked_fill(~action_mask.bool(), 0.0)
 
             if return_output:
                 return (action_values, outputs)
