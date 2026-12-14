@@ -14,3 +14,18 @@ def test_extract_boxed_answer_accepts_boxed_and_fbox(response):
     answer = math_utils.extract_boxed_answer(response)
     assert answer == "7"
     assert math_utils.grade_answer(answer, "7")
+
+
+@pytest.mark.parametrize("command", [r"\boxed", r"\fbox"])
+@pytest.mark.parametrize("gap", [" ", "\t", "\n  "])
+def test_boxed_argument_allows_whitespace_after_command(command, gap):
+    body = r"\frac{1}{2}"
+    answer = math_utils.extract_boxed_answer(f"Answer: {command}{gap}{{{body}}}.")
+    assert answer == body
+    assert math_utils.grade_answer(answer, body)
+    assert not math_utils.grade_answer(answer, "7")
+
+
+@pytest.mark.parametrize("response", [r"\boxedfoo{7}", r"\fbox x{7}", r"\boxed {7", r"\boxed 7"])
+def test_boxed_argument_requires_braces_after_whitespace(response):
+    assert math_utils.extract_boxed_answer(response) is None
