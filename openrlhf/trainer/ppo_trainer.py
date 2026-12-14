@@ -352,7 +352,6 @@ class BasePPOTrainer(ABC):
         prev_best = self.best_eval_metric_value
 
         if current_value > self.best_eval_metric_value:
-            self.best_eval_metric_value = current_value
             logger.info(
                 f"New best eval metric: {metric_key}={current_value:.4f} at step {global_step} "
                 f"(previous best: {prev_best if prev_best > float('-inf') else 'N/A'})"
@@ -379,6 +378,7 @@ class BasePPOTrainer(ABC):
                     )
                 )
             ray.get(refs)
+            self.best_eval_metric_value = current_value
             logger.info(f"Saved best checkpoint: {tag} ({metric_key}={current_value:.4f})")
 
     def save_logs_and_checkpoints(self, global_step: int, logs_dict=None, client_states=None) -> None:
@@ -557,15 +557,17 @@ class PPOTrainer(BasePPOTrainer):
                     "total_consumed_prompts": total_consumed_prompts,
                     "data_loader_state_dict": self.prompts_dataloader.state_dict(),
                 }
-                self.save_logs_and_checkpoints(global_step, status, client_states)
 
-                # Evaluation and best checkpoint saving
-                if global_step % self.args.eval.steps == 0 and self.eval_dataloader:
-                    eval_generate_kwargs = self.generate_kwargs.copy()
-                    eval_generate_kwargs["temperature"] = self.args.eval.temperature
-                    eval_generate_kwargs["n_samples_per_prompt"] = self.args.eval.n_samples_per_prompt
-                    eval_logs = self.evaluate(global_step, **eval_generate_kwargs)
-                    self.save_best_checkpoint(eval_logs, global_step, client_states)
+                # Record this step's score for checkpoint rotation, but still save if evaluation fails.
+                try:
+                    if global_step % self.args.eval.steps == 0 and self.eval_dataloader:
+                        eval_generate_kwargs = self.generate_kwargs.copy()
+                        eval_generate_kwargs["temperature"] = self.args.eval.temperature
+                        eval_generate_kwargs["n_samples_per_prompt"] = self.args.eval.n_samples_per_prompt
+                        eval_logs = self.evaluate(global_step, **eval_generate_kwargs)
+                        self.save_best_checkpoint(eval_logs, global_step, client_states)
+                finally:
+                    self.save_logs_and_checkpoints(global_step, status, client_states)
 
                 pbar.update(prompts_consumed)
 
