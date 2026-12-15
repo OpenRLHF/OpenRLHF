@@ -9,7 +9,7 @@ import re
 import signal
 import threading
 from decimal import Decimal
-from math import isfinite
+from math import comb, isfinite
 
 import sympy
 from pylatexenc import latex2text
@@ -190,6 +190,11 @@ def _normalize(expr: str | None) -> str | None:
     expr = expr.replace("\\$", "$")
     expr = expr.replace("$", "")
     expr = expr.replace("%", "")
+    if re.search(r"\\[dt]?binom\b", expr):
+        # latex2text joins the arguments into one number. Bound the work on model output
+        # and leave unsupported forms intact for exact comparison.
+        match = re.fullmatch(r"\\[dt]?binom\s*\{\s*([0-9]{1,3})\s*\}\s*\{\s*([0-9]{1,3})\s*\}", expr.strip())
+        return str(comb(int(match[1]), int(match[2]))) if match else expr
     expr = expr.replace(" or ", " , ")
     expr = expr.replace(" and ", " , ")
     expr = expr.replace("million", "*10^6")
