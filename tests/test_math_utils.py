@@ -14,3 +14,20 @@ def test_extract_boxed_answer_accepts_boxed_and_fbox(response):
     answer = math_utils.extract_boxed_answer(response)
     assert answer == "7"
     assert math_utils.grade_answer(answer, "7")
+
+
+@pytest.mark.parametrize(
+    ("prediction", "target", "expected"),
+    [
+        ("[0,100]", "(0,100)", False),
+        ("(0,100)", "[0,100]", False),
+        ("[1,234)", "[1,234]", False),
+        ("(-2,999]", "(-2,999)", False),
+        ("[1,234]", "[1234]", False),
+        ("[0,100]", "[0.0, 100.0]", True),
+        ("(1,234,567, 9)", "(1234567, 9)", True),
+        ("1,234", "1234", True),
+    ],
+)
+def test_interval_separator_before_three_digits(prediction, target, expected):
+    assert math_utils.grade_answer(prediction, target) is expected
