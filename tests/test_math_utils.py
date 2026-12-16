@@ -14,3 +14,15 @@ def test_extract_boxed_answer_accepts_boxed_and_fbox(response):
     answer = math_utils.extract_boxed_answer(response)
     assert answer == "7"
     assert math_utils.grade_answer(answer, "7")
+
+
+@pytest.mark.parametrize("comparison", ["x<=3", "x>=3", "x!=3"])
+def test_comparison_is_not_a_short_assignment(comparison):
+    assert not math_utils.grade_answer(comparison, "3")
+    assert not math_utils.grade_answer("3", comparison)
+
+
+def test_opposite_inequalities_do_not_match():
+    assert not math_utils.grade_answer("x<=3", "x>=3")
+    assert math_utils.grade_answer("x<=3", "x <= 3")
+    assert math_utils.grade_answer("x = 3", "3")

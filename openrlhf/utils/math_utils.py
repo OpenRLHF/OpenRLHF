@@ -108,9 +108,10 @@ def _strip_string(string: str) -> str:
         return string
     if string[0] == ".":
         string = "0" + string
-    if len(string.split("=")) == 2:
-        if len(string.split("=")[0]) <= 2:
-            string = string.split("=")[1]
+    # Strip a short assignment like x=3, but keep the operator in x<=3, x>=3 or x!=3.
+    left, sep, right = string.partition("=")
+    if sep and "=" not in right and len(left) <= 2 and not left.endswith(("<", ">", "!")):
+        string = right
     string = _fix_sqrt(string)
     string = string.replace(" ", "")
     string = _fix_fracs(string)
