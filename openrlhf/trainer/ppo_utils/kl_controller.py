@@ -15,8 +15,10 @@ class AdaptiveKLController:
     def update(self, current, n_steps):
         target = self.target
         proportional_error = np.clip(current / target - 1, -0.2, 0.2)
-        mult = 1 + proportional_error * n_steps / self.horizon
-        self.value *= mult
+        # A rollout can span several horizons. Bound the scaled update too,
+        # otherwise a low KL can zero or reverse the penalty.
+        adjustment = proportional_error * n_steps / self.horizon
+        self.value *= 1 + np.clip(adjustment, -0.2, 0.2)
 
 
 class FixedKLController:
