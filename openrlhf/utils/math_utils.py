@@ -331,13 +331,11 @@ def last_boxed_only_string(string: str) -> str | None:
 
 
 def remove_boxed(value: str) -> str | None:
-    left = "\\fbox{" if value.startswith("\\fbox") else "\\boxed{"
-    try:
-        assert value[: len(left)] == left
-        assert value[-1] == "}"
-        return value[len(left) : -1]
-    except Exception:
+    # LaTeX allows whitespace between a control word and its braced argument.
+    prefix = re.match(r"\\(?:boxed|fbox)[ \t\r\n]*\{", value)
+    if prefix is None or not value.endswith("}"):
         return None
+    return value[prefix.end() : -1]
 
 
 def extract_boxed_answer(solution: str) -> str | None:
