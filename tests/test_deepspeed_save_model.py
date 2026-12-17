@@ -12,6 +12,9 @@ These tests exercise the real save_model code path with a PEFT-wrapped tiny
 model and a stand-in for DeepSpeed's ZeRO-3 consolidation, mocking only the
 CUDA-only flash_attn import and the distributed barrier so it runs single
 process on CPU.
+
+The failure-propagation cases replay rank-zero broadcast payloads on a peer
+and check that filesystem failures stop both ranks before the next save phase.
 """
 
 import importlib.machinery
@@ -21,6 +24,7 @@ import types
 from types import SimpleNamespace
 
 import pytest
+import torch
 import torch.nn as nn
 
 peft = pytest.importorskip("peft")
@@ -179,3 +183,88 @@ def test_save_model_vision_language_saves_the_processor(ds_module, monkeypatch):
 
     assert loaded_from == ["base-model"]
     assert saved == ["processor", "tokenizer"]
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "checkpoint_mkdir",
+        "checkpoint_rotate",
+        "checkpoint_metadata",
+        "model_mkdir",
+        "model_write",
+        "checkpoint_ok",
+        "model_ok",
+    ],
+)
+def test_save_failures_are_broadcast_before_peers_continue(ds_module, monkeypatch, tmp_path, operation):
+    destination = tmp_path / "saved"
+    if operation.endswith("mkdir"):
+        destination.write_text("an existing file")
+    elif operation == "checkpoint_rotate":
+        (destination / "old").mkdir(parents=True)
+    elif operation == "checkpoint_metadata":
+        destination.mkdir()
+        (destination / "step2").write_text("an existing file")
+
+    messages = []
+    barriers = []
+    saved_ranks = []
+    rank = 0
+
+    def broadcast(message, src):
+        assert src == 0
+        if rank == 0:
+            messages.append(message.copy())
+        else:
+            # Replay the collective payloads received from rank zero, in order.
+            message[:] = messages.pop(0)
+
+    monkeypatch.setattr(ds_module.dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(ds_module.dist, "get_rank", lambda: rank)
+    monkeypatch.setattr(ds_module.dist, "broadcast_object_list", broadcast)
+    monkeypatch.setattr(ds_module, "torch_dist_barrier_and_cuda_sync", lambda: barriers.append(rank))
+
+    if operation == "checkpoint_rotate":
+
+        def fail_remove(*args, **kwargs):
+            raise OSError("checkpoint rotation failed")
+
+        monkeypatch.setattr(ds_module.shutil, "rmtree", fail_remove)
+
+    def save():
+        strategy = _strategy(ds_module, zero_stage=2)
+        if operation.startswith("checkpoint"):
+            engine = object.__new__(ds_module.deepspeed.DeepSpeedEngine)
+            nn.Module.__init__(engine)
+            engine.save_checkpoint = lambda *args, **kwargs: saved_ranks.append(rank)
+            strategy.save_ckpt(engine, destination, tag="step2", max_num=1)
+        else:
+            model = _TinyModel()
+
+            def save_weights(*args, **kwargs):
+                if operation == "model_write":
+                    raise OSError("model write failed")
+                torch.save(kwargs["state_dict"], destination / "pytorch_model.bin")
+
+            model.save_pretrained = save_weights
+            strategy.save_model(model, _tokenizer(), destination)
+
+    for rank in (0, 1):
+        if operation.endswith("ok"):
+            save()
+        else:
+            expected = {
+                "checkpoint_mkdir": "File exists",
+                "checkpoint_rotate": "checkpoint rotation failed",
+                "checkpoint_metadata": "File exists",
+                "model_mkdir": "File exists",
+                "model_write": "model write failed",
+            }[operation]
+            with pytest.raises(OSError if rank == 0 else RuntimeError, match=expected):
+                save()
+
+    assert messages == []
+    reaches_checkpoint = operation in ("checkpoint_ok", "checkpoint_metadata")
+    assert saved_ranks == ([0, 1] if reaches_checkpoint else [])
+    assert barriers == ([0, 1] if reaches_checkpoint or operation == "model_ok" else [])
