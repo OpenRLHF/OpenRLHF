@@ -156,3 +156,38 @@ def test_multiturn_truncation_reaches_reward_penalty(agent_modules, finish_reaso
         expected_reward = penalty_coef if penalty_coef < 0 else expected_reward * penalty_coef
     assert count == int(expected_truncated)
     assert experience.rewards.item() == expected_reward
+
+
+@pytest.mark.parametrize("max_length", [64, 128])
+@pytest.mark.parametrize("completion, expected", [("unknown", 0.0), (r"\boxed{7}", 1.0), (r"\boxed{8}", 0.0)])
+def test_custom_reward_grades_only_the_completion_after_prompt_truncation(
+    agent_modules, max_length, completion, expected
+):
+    agent, _, _ = agent_modules
+    prompt = r"Earlier context that may be truncated. Worked example: \boxed{7}. What is 3 + 4?"
+    params = SimpleNamespace(max_tokens=16, logprobs=None)
+    prefix = prompt[-(max_length - params.max_tokens) :]
+
+    class Tokenizer:
+        def __call__(self, text, **kwargs):
+            return {"input_ids": torch.tensor([list(text.encode())])}
+
+        def decode(self, ids, **kwargs):
+            return bytes(ids).decode()
+
+    async def generate(token_ids, sampling_params, **kwargs):
+        assert bytes(token_ids).decode() == prefix
+        return SimpleNamespace(outputs=[SimpleNamespace(token_ids=list(completion.encode()), finish_reason="stop")])
+
+    reward_path = Path(__file__).resolve().parents[1] / "examples/python/math_reward_func.py"
+    executor = agent.SingleTurnAgentExecutor(str(reward_path))
+    executor.reward_func = MagicMock(wraps=executor.reward_func)
+    response = asyncio.run(
+        executor.execute(prompt, "7", params, max_length, Tokenizer(), SimpleNamespace(generate=generate))
+    )
+
+    executor.reward_func.assert_called_once_with([prompt + completion], [prompt], ["7"])
+    assert response["prompt"] == prompt
+    assert bytes(response["observation_tokens"]).decode() == prefix + completion
+    assert response["reward"].item() == response["scores"].item() == expected
+    assert response["extra_logs"]["math_accuracy"].item() == expected
