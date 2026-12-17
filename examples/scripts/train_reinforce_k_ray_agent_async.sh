@@ -18,8 +18,8 @@
 # --rollout.batch_size * --rollout.n_samples_per_prompt) the PPO ratio is 1, so the clip never binds and
 # the surrogate is the importance-weighted REINFORCE gradient.
 # The paper's reasoning task trains DeepSeek-R1-Distill-Qwen-1.5B on sail/Sanity-Test-R1D-1.5B (1,460 MATH
-# problems): 32 prompts x 8 responses per step, 8k responses, temperature 1.0, weight decay 0.01. It
-# stresses the method with lr 3e-6; this script uses 1e-6. 8 GPUs: 1 actor + 7 vLLM.
+# problems): 32 prompts x 8 responses per step, lr 3e-6, weight decay 0.01, 8k responses, temperature 1.0.
+# 8 GPUs: 1 actor + 7 vLLM.
 
 SCRIPT_DIR="$(dirname "$0")"
 WORK_DIR=$(cd "$SCRIPT_DIR/../.." && pwd)
@@ -89,7 +89,7 @@ OPTIMIZER_ARGS=(
    --algo.kl.estimator k2
    --algo.kl.ref rollout
    --algo.kl.init_coef 1e-3
-   --actor.adam.lr 1e-6
+   --actor.adam.lr 3e-6
    --actor.adam.weight_decay 0.01
 )
 
