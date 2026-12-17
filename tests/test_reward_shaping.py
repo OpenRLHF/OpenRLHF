@@ -294,6 +294,47 @@ def test_reinforce_mask_none_keeps_position_discount(maker_module):
     torch.testing.assert_close(returns, torch.tensor([[0.45, 0.5, 1.0]]))
 
 
+@pytest.mark.parametrize("estimator", ["gae", "reinforce", "reinforce_baseline"])
+@pytest.mark.parametrize("no_std_norm", [True, False])
+def test_advantage_normalization_requires_actions_across_batch(maker_module, agent_modules, estimator, no_std_norm):
+    maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
+    maker.advantage_estimator = estimator
+    maker.kl_ctl = SimpleNamespace(value=0.0)
+    maker.strategy = SimpleNamespace(
+        args=SimpleNamespace(
+            rollout=SimpleNamespace(n_samples_per_prompt=2),
+            reward=SimpleNamespace(clip_range=None),
+            algo=SimpleNamespace(
+                advantage=SimpleNamespace(estimator=estimator, gamma=1.0, lambd=1.0, no_std_norm=no_std_norm)
+            ),
+        )
+    )
+    generator = agent_modules[1].SamplesGenerator.__new__(agent_modules[1].SamplesGenerator)
+
+    def sample(index, max_len):
+        response = dict(
+            observation_tokens=[1, 2, 3, 4],
+            action_ranges=[(2, 4)],
+            rollout_log_probs=None,
+            prompt="Q",
+            label="A",
+            reward=float(index),
+        )
+        exp = generator._process_response_into_experience(response, max_len=max_len)
+        exp.index = [index]
+        exp.kl = torch.zeros_like(exp.action_mask, dtype=torch.float32)
+        exp.values = torch.zeros_like(exp.kl)
+        return exp
+
+    # The context window can truncate the entire action span.
+    with pytest.raises(ValueError, match="no action tokens"):
+        maker.compute_advantages_and_returns([sample(0, 2), sample(1, 2)])
+
+    # One empty microbatch is fine when the rollout still has actions.
+    mixed = maker.compute_advantages_and_returns([sample(0, 2), sample(1, 4)])
+    assert all(torch.isfinite(exp.advantages).all() for exp in mixed)
+
+
 def test_reinforce_action_returns_handle_mixed_gaps_padding_and_kl_rewards(maker_module):
     maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
     rewards = torch.tensor(
