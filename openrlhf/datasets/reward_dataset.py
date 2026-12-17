@@ -1,3 +1,4 @@
+from os.path import commonprefix
 from typing import Callable
 
 from torch.utils.data import Dataset
@@ -14,21 +15,28 @@ def preprocess_data(
     rejected_key="rejected",
     apply_chat_template=None,
     is_dpo=False,
-) -> str:
+    *,
+    tokenizer=None,
+    max_length=None,
+):
+    completed_chats = None
     if apply_chat_template:
+        chosen_messages, rejected_messages = data[chosen_key], data[rejected_key]
         if prompt_key:
-            prompt = apply_chat_template(data[prompt_key], tokenize=False, add_generation_prompt=True)
-            chosen = apply_chat_template(data[prompt_key] + data[chosen_key], tokenize=False)[len(prompt) :]
-            rejected = apply_chat_template(data[prompt_key] + data[rejected_key], tokenize=False)[len(prompt) :]
-        else:
-            prompt = ""
-            chosen = apply_chat_template(data[chosen_key], tokenize=False)
-            rejected = apply_chat_template(data[rejected_key], tokenize=False)
-
-            if is_dpo:
-                prompt = apply_chat_template(data[chosen_key][:-1], tokenize=False, add_generation_prompt=True)
-                chosen = chosen[len(prompt) :]
-                rejected = rejected[len(prompt) :]
+            chosen_messages = data[prompt_key] + chosen_messages
+            rejected_messages = data[prompt_key] + rejected_messages
+        chosen = apply_chat_template(chosen_messages, tokenize=False)
+        rejected = apply_chat_template(rejected_messages, tokenize=False)
+        prompt = ""
+        if prompt_key or is_dpo:
+            prompt_messages = data[prompt_key] if prompt_key else chosen_messages[:-1]
+            prompt = apply_chat_template(prompt_messages, tokenize=False, add_generation_prompt=True)
+            # A generation prompt may close an empty thinking block that the completed responses fill.
+            if not (chosen.startswith(prompt) and rejected.startswith(prompt)):
+                prompt = commonprefix([prompt, chosen, rejected])
+                completed_chats = [chosen, rejected]
+            chosen = chosen[len(prompt) :]
+            rejected = rejected[len(prompt) :]
     else:
         if prompt_key:
             prompt = data[prompt_key]
@@ -39,10 +47,16 @@ def preprocess_data(
         chosen = data[chosen_key]
         rejected = data[rejected_key]
 
-    # margin loss
-    margin = data["margin"] if exist_and_not_none(data, "margin") else 0
-
-    return prompt, chosen, rejected, margin
+    if is_dpo and tokenizer is not None:
+        texts = [prompt, *completed_chats] if completed_chats is not None else [prompt]
+        token_ids = tokenizer(
+            text=texts, max_length=max_length, padding=False, truncation=True, add_special_tokens=False
+        )["input_ids"]
+        # A token spanning the text boundary already contains part of the response.
+        extra = len(commonprefix(token_ids)) if completed_chats is not None else len(token_ids[0])
+    else:
+        extra = data["margin"] if exist_and_not_none(data, "margin") else 0
+    return prompt, chosen, rejected, extra
 
 
 class RewardDataset(Dataset):
@@ -99,7 +113,7 @@ class RewardDataset(Dataset):
         self.extras = processed_dataset["extra"]
 
     def process_data(self, data):
-        prompt, chosen, reject, margin = preprocess_data(
+        prompt, chosen, reject, extra = preprocess_data(
             data,
             self.input_template,
             self.prompt_key,
@@ -107,28 +121,19 @@ class RewardDataset(Dataset):
             self.rejected_key,
             self.apply_chat_template,
             self.is_dpo,
+            tokenizer=self.tokenizer,
+            max_length=self.max_length,
         )
 
-        if self.is_dpo:
-            prompt_token = self.tokenizer(
-                prompt,
-                max_length=self.max_length,
-                padding=False,
-                truncation=True,
-                return_tensors="pt",
-                add_special_tokens=False,
-            )
-            prompt_ids_len = prompt_token["attention_mask"].int().sum().item()
-
-            # Filter the sample whose length is greater than max_length (2 for answer length)
-            if prompt_ids_len >= self.max_length - 2:
-                prompt = None
+        # Filter the sample whose length is greater than max_length (2 for answer length)
+        if self.is_dpo and extra >= self.max_length - 2:
+            prompt = None
 
         return {
             "prompt": prompt,
             "chosen": chosen,
             "reject": reject,
-            "extra": prompt_ids_len if self.is_dpo else margin,
+            "extra": extra,
         }
 
     def __len__(self):
