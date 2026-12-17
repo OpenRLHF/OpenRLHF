@@ -8,7 +8,7 @@ from peft.tuners.lora import LoraLayer
 from transformers import AutoModelForCausalLM, AutoModelForImageTextToText, BitsAndBytesConfig
 from transformers.integrations.deepspeed import HfDeepSpeedConfig
 
-from .ring_attn_utils import gather_and_pad_tensor, unpad_and_slice_tensor
+from .ring_attn_utils import gather_and_pad_tensor, unpad_and_slice_tensor, uses_qwen_gdn_packing
 from .utils import compute_entropy, log_probs_from_logits, set_z3_leaf_modules
 
 
@@ -218,6 +218,8 @@ class Actor(nn.Module):
         else:
             self.model = pretrain_or_model
 
+        self._pack_gdn = packing_samples and uses_qwen_gdn_packing(getattr(self.model, "config", None))
+
     def forward(
         self,
         sequences: torch.LongTensor,
@@ -234,8 +236,19 @@ class Actor(nn.Module):
         """Returns action log probs"""
         batch, seqlen = sequences.size()
         if self.packing_samples:
+            if self._pack_gdn and any(
+                mm_inputs.get(key) is not None
+                for key in (
+                    "pixel_values",
+                    "pixel_values_videos",
+                    "image_grid_thw",
+                    "video_grid_thw",
+                    "mm_encoder_outputs",
+                )
+            ):
+                raise ValueError("Qwen3.5 linear-attention packing supports text only.")
             sequences, position_ids, rolled_sequences, ring_attn_pad_len, indices = unpad_and_slice_tensor(
-                sequences, attention_mask, ring_attn_group
+                sequences, attention_mask, ring_attn_group, gdn_kwargs=mm_inputs if self._pack_gdn else None
             )
             foward_attention_mask = None
         else:

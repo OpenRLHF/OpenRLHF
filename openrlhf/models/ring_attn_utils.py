@@ -115,7 +115,13 @@ def get_tensor_in_current_ring_attn_rank(tensors: list[torch.Tensor] | torch.Ten
     return output_tensors, ring_attn_pad_len
 
 
-def unpad_and_slice_tensor(sequences, attention_mask, ring_attn_group):
+def uses_qwen_gdn_packing(config):
+    if getattr(config, "model_type", None) not in ("qwen3_5", "qwen3_5_text"):
+        return False
+    return "linear_attention" in config.get_text_config().layer_types
+
+
+def unpad_and_slice_tensor(sequences, attention_mask, ring_attn_group, *, gdn_kwargs=None):
     """
     Unpad and slice tensor for distributed training with ring attention.
 
@@ -137,12 +143,28 @@ def unpad_and_slice_tensor(sequences, attention_mask, ring_attn_group):
         sequences: Input sequences tensor of shape (batch, seqlen)
         attention_mask: Attention mask tensor for the sequences
         ring_attn_group: Ring attention group for distributed processing
+        gdn_kwargs: If provided, fill with the boundaries used by the linear attention and convolution kernels.
 
     Returns:
         tuple: Processed sequences and related tensors for ring attention
     """
+    if gdn_kwargs is not None and ring_attn_group is not None and dist.get_world_size(ring_attn_group) > 1:
+        raise ValueError("Qwen3.5 linear-attention packing does not support ring attention size > 1.")
+
+    batch, padded_width = sequences.shape
     rolled_sequences = torch.roll(sequences, shifts=-1, dims=1)
-    sequences, indices, cu_seqlens, _, _ = _unpad_input(sequences.unsqueeze(-1), attention_mask)
+    sequences, indices, cu_seqlens, max_seqlen, _ = _unpad_input(sequences.unsqueeze(-1), attention_mask)
+    if gdn_kwargs is not None and batch > 1:
+        # The convolution needs a sample ID per token, and the recurrence needs cumulative lengths.
+        gdn_kwargs.update(
+            # A cache prevents full attention from isolating packed samples in the eager mask.
+            use_cache=False,
+            cu_seq_lens_q=cu_seqlens,
+            cu_seq_lens_k=cu_seqlens,
+            max_length_q=max_seqlen,
+            max_length_k=max_seqlen,
+            seq_idx=(indices // padded_width).to(torch.int32).unsqueeze(0),
+        )
     sequences = sequences.transpose(0, 1)  # (1, total_seqs)
     rolled_sequences = _index_first_axis(rolled_sequences.unsqueeze(-1), indices).transpose(0, 1)  # (1, total_seqs)
     position_ids = torch.clip(torch.cumsum(attention_mask, dim=-1) - 1, min=0, max=None)

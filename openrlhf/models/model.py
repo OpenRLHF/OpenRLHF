@@ -10,7 +10,7 @@ from transformers.integrations.deepspeed import HfDeepSpeedConfig
 
 from openrlhf.utils.logging_utils import init_logger
 
-from .ring_attn_utils import gather_and_pad_tensor, unpad_and_slice_tensor
+from .ring_attn_utils import gather_and_pad_tensor, unpad_and_slice_tensor, uses_qwen_gdn_packing
 from .utils import set_z3_leaf_modules
 
 logger = init_logger(__name__)
@@ -186,6 +186,7 @@ def _get_reward_model(base_pretrained_model, base_llm_model, value_head_prefix="
             setattr(self, value_head_prefix, nn.Linear(config.hidden_size, 1, bias=False))
 
             self.packing_samples = packing_samples
+            self._pack_gdn = packing_samples and uses_qwen_gdn_packing(config)
 
             # mean std
             self.normalize_reward = config.normalize_reward
@@ -212,10 +213,11 @@ def _get_reward_model(base_pretrained_model, base_llm_model, value_head_prefix="
         ) -> torch.Tensor:
             batch, seqlen = input_ids.size()
             eos_indices = attention_mask.size(1) - 1 - attention_mask.long().fliplr().argmax(dim=1, keepdim=True)
+            packed_kwargs = {}
             forward_attention_mask = attention_mask
             if self.packing_samples:
                 input_ids, position_ids, _, ring_attn_pad_len, indices = unpad_and_slice_tensor(
-                    input_ids, attention_mask, ring_attn_group
+                    input_ids, attention_mask, ring_attn_group, gdn_kwargs=packed_kwargs if self._pack_gdn else None
                 )
                 forward_attention_mask = None
             else:
@@ -224,7 +226,7 @@ def _get_reward_model(base_pretrained_model, base_llm_model, value_head_prefix="
                 position_ids.masked_fill_(attention_mask == 0, 1)
 
             outputs = getattr(self, self.base_model_prefix)(
-                input_ids, attention_mask=forward_attention_mask, position_ids=position_ids
+                input_ids, attention_mask=forward_attention_mask, position_ids=position_ids, **packed_kwargs
             )
             last_hidden_states = outputs["last_hidden_state"]
 
@@ -254,6 +256,7 @@ def _get_critic_model(base_pretrained_model, base_llm_model, value_head_prefix="
             setattr(self, value_head_prefix, nn.Linear(config.hidden_size, 1, bias=False))
 
             self.packing_samples = packing_samples
+            self._pack_gdn = packing_samples and uses_qwen_gdn_packing(config)
 
             # mean std
             self.normalize_reward = config.normalize_reward
@@ -279,10 +282,11 @@ def _get_critic_model(base_pretrained_model, base_llm_model, value_head_prefix="
             packed_seq_lens=None,
         ) -> torch.Tensor:
             batch, seqlen = input_ids.size()
+            packed_kwargs = {}
             forward_attention_mask = attention_mask
             if self.packing_samples:
                 input_ids, position_ids, _, ring_attn_pad_len, indices = unpad_and_slice_tensor(
-                    input_ids, attention_mask, ring_attn_group
+                    input_ids, attention_mask, ring_attn_group, gdn_kwargs=packed_kwargs if self._pack_gdn else None
                 )
                 forward_attention_mask = None
             else:
@@ -291,7 +295,7 @@ def _get_critic_model(base_pretrained_model, base_llm_model, value_head_prefix="
                 position_ids.masked_fill_(attention_mask == 0, 1)
 
             outputs = getattr(self, self.base_model_prefix)(
-                input_ids, attention_mask=forward_attention_mask, position_ids=position_ids
+                input_ids, attention_mask=forward_attention_mask, position_ids=position_ids, **packed_kwargs
             )
 
             if action_mask is None:
