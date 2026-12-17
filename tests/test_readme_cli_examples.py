@@ -7,7 +7,9 @@ the accepted flags are read from the CLI sources with ``ast`` instead.
 """
 
 import ast
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -100,3 +102,39 @@ def test_documented_cli_examples_use_accepted_flags(doc):
         unknown.extend(f"{doc}: --{flag[2:]} is not accepted by openrlhf.cli.{module}" for flag in flags - accepted)
 
     assert not unknown, "documented CLI examples use flags the CLI does not accept:\n" + "\n".join(unknown)
+
+
+@pytest.mark.parametrize("script", ["train_nonrl_slurm.sh", "train_ppo_ray_slurm.sh"])
+@pytest.mark.parametrize("exit_code", [0, 17, 137])
+def test_slurm_launchers_preserve_training_exit_status(tmp_path, monkeypatch, script, exit_code):
+    work = tmp_path / "examples" / "scripts"
+    work.mkdir(parents=True)
+    source = ROOT / "examples" / "scripts"
+    launcher = work / script
+    launcher.write_text((source / script).read_text().replace("<OPENRLHF_ROOT_PATH>", str(tmp_path)))
+    (work / "train_dpo_llama.sh").write_text((source / "train_dpo_llama.sh").read_text())
+
+    # Execute the real launchers; replace only the cluster boundary and startup waits.
+    commands = {
+        "scontrol": "printf 'node-0\\nnode-1\\n'",
+        "sleep": "exit 0",
+        "srun": 'case "$*" in *"ray start"*) exit 0;; esac\nprintf "training-step\\n"\nexit "$TRAINING_EXIT_CODE"',
+    }
+    for name, body in commands.items():
+        command = work / name
+        command.write_text("#!/bin/bash\n" + body + "\n")
+        command.chmod(0o755)
+    monkeypatch.setenv("PATH", str(work) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("TRAINING_EXIT_CODE", str(exit_code))
+    monkeypatch.setenv("SLURM_JOB_ID", "123")
+    monkeypatch.setenv("SLURM_JOB_NODELIST", "node-[0-1]")
+    monkeypatch.setenv("SLURM_JOB_NUM_NODES", "2")
+    monkeypatch.setenv("SLURM_NNODES", "2")
+    monkeypatch.setenv("SLURM_PROCID", "0")
+
+    result = subprocess.run(["bash", str(launcher)], cwd=work, capture_output=True, text=True, timeout=10)
+
+    assert result.returncode == exit_code, result.stderr
+    log = next(work.rglob("*.log")).read_text()
+    assert "training-step" in log
+    assert "Job 123 stopped" in log
