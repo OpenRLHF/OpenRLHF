@@ -252,6 +252,12 @@ class RemoteExperienceMaker:
         # Use at least FP32 for reward penalties and group statistics.
         for experience in experiences:
             experience.rewards = experience.rewards.to(torch.promote_types(experience.rewards.dtype, torch.float32))
+            # A non-finite reward (e.g. NaN from a remote reward server) would
+            # otherwise spread through group statistics and advantage whitening
+            # to every trajectory in the batch. Treat it as no reward.
+            if not torch.isfinite(experience.rewards).all():
+                logger.warning("Replacing non-finite rewards with 0.0; check the reward server/function.")
+                experience.rewards = torch.nan_to_num(experience.rewards, nan=0.0, posinf=0.0, neginf=0.0)
 
         # ── Length penalties (DAPO overlong / ProRL stop properly) ──
         apply_length_penalties(experiences, args)
@@ -341,17 +347,22 @@ class RemoteExperienceMaker:
         if args.algo.advantage.estimator in ["gae", "reinforce", "reinforce_baseline"]:
             all_advantages = torch.cat([exp.advantages.flatten() for exp in experiences], dim=0).float()
             all_action_masks = torch.cat([exp.action_mask.flatten() for exp in experiences], dim=0)
-            num_actions = all_action_masks.sum()
+            # Exclude non-finite advantages from the statistics so one bad
+            # trajectory cannot poison the whole batch; they are zeroed below.
+            finite_mask = all_action_masks * torch.isfinite(all_advantages)
+            num_actions = finite_mask.sum().clamp(min=1)
 
-            mean = (all_advantages * all_action_masks).sum() / num_actions
+            mean = (torch.nan_to_num(all_advantages) * finite_mask).sum() / num_actions
             if not args.algo.advantage.no_std_norm:
-                var = ((all_advantages - mean).pow(2) * all_action_masks).sum() / num_actions
+                var = ((torch.nan_to_num(all_advantages) - mean).pow(2) * finite_mask).sum() / num_actions
                 rstd = var.clamp(min=1e-8).rsqrt()
             else:
                 rstd = 1
 
             for exp in experiences:
-                exp.advantages = (exp.advantages - mean) * rstd
+                exp.advantages = torch.where(
+                    torch.isfinite(exp.advantages), (exp.advantages - mean) * rstd, torch.zeros_like(exp.advantages)
+                )
 
         return experiences
 

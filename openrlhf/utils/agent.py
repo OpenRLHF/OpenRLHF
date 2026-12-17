@@ -1,5 +1,6 @@
 import asyncio
 import inspect
+import math
 from abc import ABC, abstractmethod
 from copy import deepcopy
 from itertools import cycle
@@ -297,6 +298,16 @@ class SingleTurnAgentExecutor(AgentExecutorBase):
                     rewards_info_list = await self._fetch_rewards_via_http([query], [prompt], [label])
                 rewards_info = rewards_info_list[0] if rewards_info_list else None
                 if rewards_info:
+                    # Python JSON servers can emit NaN/Infinity tokens; a single
+                    # non-finite reward would poison the whole training batch.
+                    for key in ("rewards", "scores"):
+                        value = rewards_info.get(key)
+                        if isinstance(value, (list, tuple)):
+                            rewards_info[key] = [
+                                v if not isinstance(v, float) or math.isfinite(v) else 0.0 for v in value
+                            ]
+                        elif isinstance(value, float) and not math.isfinite(value):
+                            rewards_info[key] = 0.0
                     score_value = rewards_info.get("scores")
                     if score_value is None:
                         score_value = rewards_info.get("rewards")
