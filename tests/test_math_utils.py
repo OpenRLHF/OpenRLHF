@@ -14,3 +14,16 @@ def test_extract_boxed_answer_accepts_boxed_and_fbox(response):
     answer = math_utils.extract_boxed_answer(response)
     assert answer == "7"
     assert math_utils.grade_answer(answer, "7")
+
+
+@pytest.mark.parametrize("exponent", ["n+1", "n - 1", "2*n", "1/2"])
+def test_compound_exponent_keeps_its_grouping(exponent):
+    answer = math_utils.extract_boxed_answer(r"\boxed{x^{" + exponent + "}}")
+    assert not math_utils.grade_answer(answer, f"x^{exponent}")
+    assert math_utils.grade_answer(answer, f"x^({exponent})")
+    assert not math_utils.should_allow_eval(math_utils._normalize(answer))
+
+
+@pytest.mark.parametrize("exponent", ["2", "-2", "n"])
+def test_simple_exponent_keeps_matching_unbraced_form(exponent):
+    assert math_utils.grade_answer("x^{" + exponent + "}", f"x^{exponent}")
