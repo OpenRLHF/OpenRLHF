@@ -76,6 +76,8 @@ class _Actor(torch.nn.Module):
     def forward(self, inputs, **kwargs):
         self.seen.extend(inputs[:, 0].tolist())
         logps = -self.model.weight * inputs[:, 1:].float()
+        if not kwargs.get("return_output"):
+            return logps
         return logps, SimpleNamespace(aux_loss=2 * self.model.weight)
 
 
@@ -270,3 +272,24 @@ def test_no_complete_update_is_rejected(sft_module, lengths, epochs):
     trainer = _make_trainer(sft_module, lengths, 4, epochs=epochs)
     with pytest.raises(ValueError, match="complete gradient-accumulation window"):
         trainer.fit(trainer.args)
+
+
+@pytest.mark.parametrize("batch_size", [1, 2])
+@pytest.mark.parametrize("replicas, rank, expected", [(2, 1, 3.0), (4, 3, 0.0), (3, 2, 5.0), (2, 0, 4.0)])
+def test_eval_excludes_sampler_padding_from_local_loss(sft_module, replicas, rank, expected, batch_size):
+    # Token losses are [1], [3] and [5, 5, 5]. The sampler repeats the first row as needed.
+    trainer = _make_trainer(sft_module, lengths=[1, 1, 3], gas=1)
+    samples = trainer.train_dataloader.dataset
+    sampler = sft_module.DistributedSampler(samples, num_replicas=replicas, rank=rank, shuffle=False)
+    loader = DataLoader(samples, batch_size=batch_size, sampler=sampler, collate_fn=_collate)
+    # Keep the reduction local to inspect just this rank's contribution.
+    trainer.strategy.all_reduce = lambda value, op="mean": value
+    trainer.strategy.is_rank_0 = lambda: True
+    logged = []
+    trainer._wandb = SimpleNamespace(log=logged.append)
+
+    trainer.evaluate(loader)
+
+    # All rows must still run through the model, even on a padding-only rank.
+    assert trainer.model.seen == [i + 1 for i in sampler]
+    assert logged[0]["eval/eval gpt_loss"] == pytest.approx(expected)
