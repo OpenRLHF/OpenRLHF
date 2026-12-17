@@ -70,3 +70,23 @@ def test_preference_eval_weights_each_pair_equally(trainer_name, batch_size, met
 
     assert logged[0][f"eval/{metric}"] == pytest.approx(expected)
     assert model.training
+
+
+@pytest.mark.parametrize("size,expected", [(1, 1), (64, 1), (100, 1), (250, 2)])
+def test_rm_default_eval_split(size, expected):
+    from datasets import Dataset
+
+    from openrlhf.datasets import RewardDataset
+
+    # Run the CLI's fallback selection without loading a reward model.
+    path = Path(__file__).resolve().parents[1] / "openrlhf/cli/train_rm.py"
+    selection = next(
+        node.value
+        for node in ast.walk(ast.parse(path.read_text()))
+        if isinstance(node, ast.Assign) and ast.unparse(node).startswith("eval_data = train_data.select")
+    )
+    train_data = Dataset.from_dict({"chosen": ["a"] * size, "rejected": ["b"] * size})
+    args = SimpleNamespace(data=SimpleNamespace(max_samples=size, chosen_key="chosen", rejected_key="rejected"))
+    eval_data = eval(compile(ast.Expression(selection), str(path), "eval"), {"train_data": train_data, "args": args})
+    dataset = RewardDataset(eval_data, None, 128, SimpleNamespace(args=args), num_processors=None)
+    assert len(dataset) == expected

@@ -79,7 +79,7 @@ def train(args):
         )
     else:
         # Used for calculating mean/std for reward normalization
-        eval_data = train_data.select(range(min(args.data.max_samples, int(len(train_data) * 0.01))))
+        eval_data = train_data.select(range(min(len(train_data), max(1, len(train_data) // 100))))
 
     eval_dataset = RewardDataset(
         eval_data,
