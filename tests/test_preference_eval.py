@@ -1,6 +1,7 @@
 """Check preference eval on CPU with fixed model scores."""
 
 import ast
+import runpy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,10 +12,10 @@ import torch.nn.functional as F
 from tqdm import tqdm
 
 
-@pytest.mark.parametrize("trainer_name", ["rm", "dpo"])
+@pytest.mark.parametrize("trainer_name,replicas", [("rm", 1), ("dpo", 1), ("rm", 2), ("rm", 4)])
 @pytest.mark.parametrize("batch_size", [1, 2, 3])
 @pytest.mark.parametrize("metric,expected", [("acc_mean", 2 / 3), ("eval_loss", 0.91781775)])
-def test_preference_eval_weights_each_pair_equally(trainer_name, batch_size, metric, expected):
+def test_preference_eval_weights_each_pair_equally(trainer_name, replicas, batch_size, metric, expected):
     root = Path(__file__).resolve().parents[1]
     path = root / "openrlhf" / "trainer" / f"{trainer_name}_trainer.py"
     tree = ast.parse(path.read_text())
@@ -25,6 +26,8 @@ def test_preference_eval_weights_each_pair_equally(trainer_name, batch_size, met
     loss_class = "PairWiseLoss" if trainer_name == "rm" else "DPOLoss"
     loss_node = next(node for node in loss_tree.body if isinstance(node, ast.ClassDef) and node.name == loss_class)
     namespace["Tuple"] = tuple
+    sampler_cls = runpy.run_path(str(root / "openrlhf" / "utils" / "distributed_sampler.py"))["DistributedSampler"]
+    namespace["DistributedSampler"] = sampler_cls
     exec(compile(ast.Module(body=[evaluate, loss_node], type_ignores=[]), str(path), "exec"), namespace)
 
     model = nn.Linear(1, 1)
@@ -65,8 +68,24 @@ def test_preference_eval_weights_each_pair_equally(trainer_name, batch_size, met
         torch.ones_like(rejected).unsqueeze(1),
         torch.zeros(3),
     )
-    loader = torch.utils.data.DataLoader(dataset, batch_size=batch_size, drop_last=False)
+    sampler = None
+    if replicas > 1:
+        shards = [sampler_cls(dataset, replicas, rank, shuffle=False) for rank in range(replicas)]
+        sampler = shards[0]
+        pairs = torch.cat((chosen, rejected), dim=1).float()
+
+        def gather(local):
+            # Simulate rank-ordered all-gather, including the sampler's repeated first pair.
+            torch.testing.assert_close(local.flatten().sort().values, pairs[list(sampler)].flatten().sort().values)
+            return torch.cat([pairs[list(shard)] for shard in shards])
+
+        strategy.all_gather = gather
+    loader = torch.utils.data.DataLoader(dataset, batch_size=batch_size, sampler=sampler, drop_last=False)
     namespace["evaluate"](trainer, loader, steps=7)
 
+    if trainer_name == "rm":
+        scores = torch.cat((chosen, rejected)).float()
+        assert model.config.mean == pytest.approx(scores.mean().item())
+        assert model.config.std == pytest.approx(scores.std().item())
     assert logged[0][f"eval/{metric}"] == pytest.approx(expected)
     assert model.training
