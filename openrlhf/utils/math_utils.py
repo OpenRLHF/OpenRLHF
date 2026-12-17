@@ -292,7 +292,6 @@ def are_equal_under_sympy(ground_truth_normalized: str, given_normalized: str, t
 
 
 def split_tuple(expr: str) -> list[str]:
-    expr = _strip_properly_formatted_commas(expr)
     if len(expr) == 0:
         return []
     if (
@@ -301,10 +300,12 @@ def split_tuple(expr: str) -> list[str]:
         and expr[-1] in TUPLE_CHARS
         and all([ch not in expr[1:-1] for ch in TUPLE_CHARS])
     ):
-        elems = [elem.strip() for elem in expr[1:-1].split(",")]
-    else:
-        elems = [expr]
-    return elems
+        # A single comma separates the endpoints in intervals such as [1,234).
+        inner = expr[1:-1]
+        if inner.count(",") > 1:
+            inner = _strip_properly_formatted_commas(inner)
+        return [elem.strip() for elem in inner.split(",")]
+    return [_strip_properly_formatted_commas(expr)]
 
 
 def last_boxed_only_string(string: str) -> str | None:
