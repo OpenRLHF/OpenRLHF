@@ -176,3 +176,42 @@ def test_restore_checkpoint_metric_compatibility(ppo_module, state, best, latest
     trainer.restore_best_checkpoint_state(state)
     assert trainer.best_eval_metric_value == best
     assert trainer._latest_eval_metric_value == latest
+
+
+@pytest.mark.parametrize("current", [0.9, 0.0, 0.4, None])
+def test_sync_regular_checkpoint_uses_same_step_eval(ppo_module, current):
+    trainer = _trainer(ppo_module, (["sample"], None, 1, True))
+    del trainer.save_logs_and_checkpoints  # Exercise the real checkpoint path.
+    trainer.args.ckpt = SimpleNamespace(save_steps=1)
+    trainer.args.logger = SimpleNamespace(logging_steps=1)
+    trainer.args.eval.steps = 1
+    trainer.eval_dataloader = [1]
+    trainer.train_step = lambda samples, step: ({}, step + 1)
+    trainer.best_eval_metric_key = "eval_math_pass1"
+    trainer.best_eval_metric_value = trainer._latest_eval_metric_value = 0.4
+    trainer.actor_model_group = MagicMock()
+    trainer.critic_model_group = None
+    trainer.evaluate = MagicMock(return_value={"eval_math_pass1": current})
+
+    if current is None:
+        trainer.evaluate.side_effect = RuntimeError("eval failed")
+        with pytest.raises(RuntimeError, match="eval failed"):
+            trainer.fit()
+    else:
+        trainer.fit()
+
+    calls = trainer.actor_model_group.async_run_method.call_args_list
+    regular = next(call.kwargs for call in calls if call.kwargs["tag"] == "global_step1")
+    expected = 0.4 if current is None else current
+    assert regular["metric_value"] == expected
+    assert regular["client_states"]["best_eval_metric_value"] == max(0.4, expected)
+    assert len(calls) == (2 if expected > 0.4 else 1)
+
+
+def test_failed_best_save_does_not_advance_threshold(ppo_module):
+    trainer = _checkpoint_trainer(ppo_module)
+    trainer.best_eval_metric_value = 0.4
+    trainer.actor_model_group.async_run_method.side_effect = RuntimeError("save failed")
+    with pytest.raises(RuntimeError, match="save failed"):
+        trainer.save_best_checkpoint({"eval_math_pass1": 0.9}, 1)
+    assert trainer.best_eval_metric_value == 0.4
