@@ -1,4 +1,5 @@
 import importlib.util
+import runpy
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,7 +33,6 @@ def ppo_module(monkeypatch):
         "openrlhf.datasets.utils",
         "openrlhf.trainer.ppo_utils.experience",
         "openrlhf.trainer.ppo_utils.experience_maker",
-        "openrlhf.trainer.ppo_utils.kl_controller",
         "openrlhf.trainer.ppo_utils.samples_generator",
         "openrlhf.trainer.ray.launcher",
         "openrlhf.trainer.ray.vllm_engine",
@@ -43,6 +43,8 @@ def ppo_module(monkeypatch):
         monkeypatch.setitem(sys.modules, name, MagicMock())
 
     root = Path(__file__).resolve().parents[1]
+    controllers = runpy.run_path(str(root / "openrlhf" / "trainer" / "ppo_utils" / "kl_controller.py"))
+    monkeypatch.setitem(sys.modules, "openrlhf.trainer.ppo_utils.kl_controller", SimpleNamespace(**controllers))
     spec = importlib.util.spec_from_file_location(
         "_openrlhf_ppo_trainer_test",
         root / "openrlhf" / "trainer" / "ppo_trainer.py",
@@ -125,6 +127,7 @@ def _checkpoint_trainer(module):
     trainer.actor_model_group.async_run_method.return_value = []
     trainer.critic_model_group = None
     trainer.wandb_logger = trainer.tensorboard_logger = None
+    trainer.kl_ctl = module.FixedKLController(0.02)
     trainer.best_eval_metric_key = ""
     trainer.best_eval_metric_value = float("-inf")
     trainer._latest_eval_metric_value = None
@@ -176,3 +179,43 @@ def test_restore_checkpoint_metric_compatibility(ppo_module, state, best, latest
     trainer.restore_best_checkpoint_state(state)
     assert trainer.best_eval_metric_value == best
     assert trainer._latest_eval_metric_value == latest
+
+
+@pytest.mark.parametrize("best", [False, True])
+def test_adaptive_kl_resume_matches_uninterrupted_updates(ppo_module, tmp_path, best):
+    import torch
+
+    trainer = _checkpoint_trainer(ppo_module)
+    trainer.kl_ctl = ppo_module.AdaptiveKLController(0.1, target=1, horizon=100)
+    trainer.kl_ctl.update(current=2, n_steps=50)
+    if best:
+        trainer.save_best_checkpoint({"eval_math_pass1": 0.8}, 1)
+    else:
+        trainer.save_logs_and_checkpoints(1)
+    saved = trainer.actor_model_group.async_run_method.call_args.kwargs["client_states"]
+    path = tmp_path / "_actor"
+    path.mkdir()
+    torch.save(saved, path / "state.pt")
+
+    resumed = _checkpoint_trainer(ppo_module)
+    resumed.args.ckpt = SimpleNamespace(path=tmp_path, load_enable=True)
+    resumed.actor_model_group.async_run_method.return_value = [torch.load(path / "state.pt", weights_only=True)]
+    resumed.init_checkpoint_states()
+    assert resumed.kl_ctl.value == 0.02  # Switching to a fixed coefficient honors the new config.
+
+    resumed.kl_ctl = ppo_module.AdaptiveKLController(0.1, target=1, horizon=100)
+    resumed.init_checkpoint_states()
+    for controller in (trainer.kl_ctl, resumed.kl_ctl):
+        controller.update(current=0.5, n_steps=50)
+    assert resumed.kl_ctl.value == pytest.approx(trainer.kl_ctl.value)
+
+
+@pytest.mark.parametrize("state,expected", [({}, 0.1), ({"adaptive_kl_coef": 0.0}, 0.0)])
+def test_adaptive_kl_resume_legacy_and_zero(ppo_module, tmp_path, state, expected):
+    trainer = _checkpoint_trainer(ppo_module)
+    trainer.kl_ctl = ppo_module.AdaptiveKLController(0.1, target=1, horizon=100)
+    trainer.args.ckpt = SimpleNamespace(path=tmp_path, load_enable=True)
+    (tmp_path / "_actor").mkdir()
+    trainer.actor_model_group.async_run_method.return_value = [state]
+    trainer.init_checkpoint_states()
+    assert trainer.kl_ctl.value == expected
