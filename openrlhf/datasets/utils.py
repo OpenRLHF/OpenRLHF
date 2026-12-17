@@ -40,7 +40,10 @@ def blending_datasets(
         dataset = dataset.split("@")[0].strip()
         dataset_basename = os.path.basename(dataset)
 
-        ext = os.path.splitext(dataset)[-1]
+        stem, ext = os.path.splitext(dataset)
+        # Choose the builder from the inner suffix; datasets decompresses the original file.
+        if ext == ".gz" and stem.endswith((".json", ".jsonl", ".csv")) and os.path.isfile(dataset):
+            ext = os.path.splitext(stem)[1]
         # local python script
         if ext == ".py" or (
             os.path.isdir(dataset) and os.path.exists(os.path.join(dataset, f"{dataset_basename}.py"))
