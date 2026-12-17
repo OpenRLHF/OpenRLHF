@@ -289,7 +289,12 @@ class ActorPPOTrainer(ABC):
         packed_seq_lens = None
         old_action_log_probs = experience.action_log_probs
         advantages = experience.advantages
-        base_action_log_probs = experience.base_action_log_probs
+        # --algo.kl.ref rollout: the KL loss pulls the policy toward the log-probs vLLM sampled
+        # the tokens with (REINFORCE-K) instead of toward a frozen reference model.
+        if self.args.algo.kl.ref == "rollout":
+            base_action_log_probs = experience.rollout_log_probs
+        else:
+            base_action_log_probs = experience.base_action_log_probs
         # loss_batch_info is precomputed per optimizer-step window on the non-dynamic path
         # (global token-mean over the step); the dynamic path computes it from the replay buffer.
         if loss_batch_info is None:

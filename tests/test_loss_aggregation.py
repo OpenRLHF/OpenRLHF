@@ -42,6 +42,7 @@ _loss_module = _load_loss_module()
 _loss_utils_module = _load_loss_utils_module()
 PolicyLoss = _loss_module.PolicyLoss
 aggregate_loss = _loss_module.aggregate_loss
+compute_approx_kl = sys.modules[f"{_TEST_PACKAGE}.utils"].compute_approx_kl
 get_loss_batch_info = _loss_utils_module.get_loss_batch_info
 iter_grad_accum_global_norm = _loss_utils_module.iter_grad_accum_global_norm
 
@@ -289,3 +290,34 @@ def test_seq_mean_token_mean_weighs_every_sequence_the_same():
     torch.testing.assert_close(loss, torch.tensor(-1.5))
     loss.backward()
     torch.testing.assert_close(logp.grad, torch.tensor([[-0.5, -0.5], [-0.5, 0.0]]))
+
+
+def test_reinforce_k_flags_reproduce_the_paper_loss():
+    # REINFORCE-K is a composition of flags (examples/scripts/train_reinforce_k_ray_agent_async.sh):
+    # unclipped token-level IS with seq-mean-token-mean, plus the k2 KL loss against the rollout
+    # log-probs (--algo.kl.ref rollout). Its value and gradient must equal the paper's loss.
+    torch.manual_seed(0)
+    beta = 1e-3
+    mask = torch.tensor([[1.0, 1.0, 1.0, 0.0], [1.0, 1.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]])
+    logp = (-torch.rand(3, 4)).requires_grad_(True)
+    logq = logp.detach() + 0.3 * torch.randn(3, 4)  # what vLLM returned for the sampled tokens
+    adv = torch.randn(3, 1)
+
+    log_w = (logp - logq).masked_fill(mask == 0, 0.0)
+    pg = ((-adv * log_w.exp() * mask).sum(1) / mask.sum(1)).mean()
+    expected = pg + beta * (0.5 * log_w**2).sum() / mask.sum()
+
+    loss_fn = PolicyLoss(
+        token_level_loss=False, is_correction_level="token", is_correction_threshold=[0.0, float("inf")]
+    )
+    # One optimizer step per rollout batch: the old log-probs are the current ones, so the PPO ratio is 1.
+    actor_loss, _, _, _, is_filter_ratio = loss_fn(
+        logp, logp.detach(), adv.expand_as(mask), action_mask=mask, rollout_log_probs=logq
+    )
+    loss = actor_loss + beta * aggregate_loss(compute_approx_kl(logp, logq, kl_estimator="k2"), mask)
+
+    assert is_filter_ratio == 0  # a threshold of inf masks nothing
+    torch.testing.assert_close(loss, expected)
+    (grad,) = torch.autograd.grad(loss, logp, retain_graph=True)
+    (expected_grad,) = torch.autograd.grad(expected, logp)
+    torch.testing.assert_close(grad, expected_grad)
