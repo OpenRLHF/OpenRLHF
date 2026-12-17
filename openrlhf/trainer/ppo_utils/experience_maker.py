@@ -260,6 +260,8 @@ class RemoteExperienceMaker:
         exp_len = [len(experience.index) for experience in experiences]
         indices = torch.tensor(list(itertools.chain.from_iterable(experience.index for experience in experiences)))
         raw_rewards = torch.cat([experience.rewards for experience in experiences], dim=0)
+        if not torch.isfinite(raw_rewards).all():
+            raise ValueError("Non-finite reward detected before advantage computation.")
         rewards = torch.empty_like(raw_rewards)
         rewards[indices] = raw_rewards  # sorted by original prompt order
 

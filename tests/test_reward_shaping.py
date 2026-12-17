@@ -363,3 +363,31 @@ def test_reinforce_processing_preserves_masked_kl_and_policy_gradient(maker_modu
 
     torch.testing.assert_close(result.returns * result.action_mask, torch.tensor([[0.3, 0.0, 0.8]]))
     torch.testing.assert_close(log_probs.grad, torch.tensor([[0.125, 0.0, -0.125]]))
+
+
+@pytest.mark.parametrize("estimator", ["gae", "reinforce_baseline", "group_norm"])
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), -float("inf")])
+def test_reject_nonfinite_rewards_before_group_statistics(maker_module, estimator, invalid):
+    maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
+    maker.advantage_estimator = estimator
+    maker.kl_ctl = SimpleNamespace(value=0.0)
+    maker.strategy = SimpleNamespace(
+        args=SimpleNamespace(
+            rollout=SimpleNamespace(n_samples_per_prompt=2),
+            reward=SimpleNamespace(clip_range=(-1.0, 1.0)),
+            algo=SimpleNamespace(
+                advantage=SimpleNamespace(estimator=estimator, gamma=1.0, lambd=1.0, no_std_norm=False)
+            ),
+        )
+    )
+    experience = Experience(
+        index=[0, 1, 2, 3],
+        rewards=torch.tensor([invalid, 0.0, 1.0, 0.0]),
+        action_mask=torch.ones(4, 2),
+        kl=torch.zeros(4, 2),
+        values=torch.zeros(4, 2),
+        info={},
+    )
+    with pytest.raises(ValueError, match="Non-finite reward"):
+        maker.compute_advantages_and_returns([experience])
+    assert "group_reward_std" not in experience.info
