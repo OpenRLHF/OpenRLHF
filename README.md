@@ -55,6 +55,7 @@ OpenRLHF is **the first** high-performance, production-ready open-source RLHF fr
 <details>
 <summary>Show News</summary>
 
+- [2026/12] OpenRLHF supports [REINFORCE-K](https://www.alphaxiv.org/abs/2612.reinforce-k-asynchronous-rl) — stable asynchronous RL with KL-regularized importance sampling: the exact, unclipped importance weight against the vLLM logprobs plus a reverse-KL penalty to the rollout policy, as a composition of configs (`--algo.kl.ref rollout`, no reference model). Training script: [train_reinforce_k_ray_agent_async.sh](./examples/scripts/train_reinforce_k_ray_agent_async.sh)
 - [2026/9] OpenRLHF supports [FlashREINFORCE](https://www.alphaxiv.org/abs/2609.flashreinforce-asynchronous-rl-agentic-models) — critic-free, single-rollout asynchronous RL for agentic language models, as a composition of configs (`--algo.advantage.estimator flash_reinforce`, a binary-KL trust region on the vLLM logprobs, sample-mean aggregation). Training script: [train_flash_reinforce_ray_agent_async.sh](./examples/scripts/train_flash_reinforce_ray_agent_async.sh)
 - [2026/4] OpenRLHF 0.10 adds **Multi-Turn VLM RL** — multi-step interactions with images in both prompts and environment feedback (e.g. screenshots). Example: [vlm_multiturn_agent.py](./examples/python/vlm_multiturn_agent.py)
 - [2026/4] OpenRLHF 0.10 adds **VLM (Vision-Language Model) RLHF support** — train VLMs like Qwen3.5 with image inputs end-to-end. Training script: [train_vlm_math_hybrid_engine.sh](./examples/scripts/train_vlm_math_hybrid_engine.sh)
@@ -192,6 +193,7 @@ OpenRLHF implements **PPO, REINFORCE++, REINFORCE++-baseline, GRPO, RLOO** with 
 | **GRPO** | `group_norm` | Group normalization | Batch-based training |
 | **Dr. GRPO** | `dr_grpo` | Simplified GRPO | Removes local `/std` norm |
 | **FlashREINFORCE** | `flash_reinforce` | Critic-free single-rollout RL: batch-mean baseline, binary-KL trust region on the vLLM logprobs | Async agentic RL with one rollout per prompt ([script](examples/scripts/train_flash_reinforce_ray_agent_async.sh)) |
+| **REINFORCE-K** | `dr_grpo` + `--algo.kl.ref rollout` | Unclipped token-level IS on the vLLM logprobs plus a reverse-KL penalty to the rollout policy; no reference model | Async RL where vLLM and the trainer disagree on token probabilities ([script](examples/scripts/train_reinforce_k_ray_agent_async.sh)) |
 
 </details>
 
@@ -504,6 +506,7 @@ ray job submit --address="http://127.0.0.1:8265" \
 # --algo.advantage.is_correction_gating ratio                   # Gated statistic: ratio (the IS weight) | binary_kl | tv (trust region on the sampled token)
 # --algo.advantage.is_correction_threshold 0.5 5.0              # [low, high] band on the gated statistic; a single value is an upper bound only
 # --actor.loss_agg_mode seq-mean-token-mean                     # Policy-loss aggregation: token-mean (default) | seq-mean-token-mean (every sequence weighs the same)
+# --algo.kl.use_loss --algo.kl.estimator k2 --algo.kl.ref rollout  # KL loss against the vLLM rollout logprobs instead of a reference model (REINFORCE-K)
 # --ckpt.best_metric_key eval_default_pass1                # Save best checkpoint by eval metric (empty = auto-detect first pass1, 'none' = disable)
 # --actor.policy_loss_type gspo                             # Use GSPO policy loss variant (vs default 'ppo')
 ```

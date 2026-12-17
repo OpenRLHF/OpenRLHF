@@ -196,6 +196,8 @@ class SamplesGenerator:
         self, prompts: List[str], labels: List[str], *, images: List = None, **generate_kwargs
     ) -> List:
         """Send prompts to rollout executors and return Ray object refs."""
+        # The IS correction and the rollout KL both read the sampled tokens' log-probs from vLLM.
+        need_logprobs = self.args.algo.advantage.is_correction_level != "off" or self.args.algo.kl.ref == "rollout"
         sampling_params = SamplingParams(
             temperature=generate_kwargs.get("temperature", 1.0),
             top_p=generate_kwargs.get("top_p", 1.0),
@@ -203,7 +205,7 @@ class SamplesGenerator:
             max_tokens=generate_kwargs.get("max_new_tokens"),  # None = dynamic per-prompt
             min_tokens=generate_kwargs.get("min_new_tokens", 1),
             skip_special_tokens=generate_kwargs.get("skip_special_tokens", False),
-            logprobs=1 if self.args.algo.advantage.is_correction_level != "off" else None,
+            logprobs=1 if need_logprobs else None,
         )
         truncate_length = generate_kwargs.get("max_len", 2048)
         n_samples = generate_kwargs.get("n_samples_per_prompt", self.args.rollout.n_samples_per_prompt)
