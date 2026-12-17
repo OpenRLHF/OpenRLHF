@@ -44,15 +44,18 @@ def _load_experience_module():
 _experience_module = _load_experience_module()
 Experience = _experience_module.Experience
 balance_experiences = _experience_module.balance_experiences
+make_experience_batch = _experience_module.make_experience_batch
+split_experience_batch = _experience_module.split_experience_batch
 
 
-def _make_experience(index, length):
+def _make_experience(index, length, info=None):
     return Experience(
         sequences=torch.full((1, length), index, dtype=torch.long),
         attention_mask=torch.ones((1, length), dtype=torch.long),
         action_mask=torch.ones((1, length - 1), dtype=torch.bool),
         total_length=torch.tensor([length]),
         prompts=[f"sample-{index}"],
+        info=info or {},
     )
 
 
@@ -72,3 +75,56 @@ def test_balance_experiences_preserves_divisible_and_ragged_batches(sample_count
     assert all(size > 0 for size in batch_sizes)
     assert sum(batch_sizes) == sample_count
     assert sorted(output_prompts) == sorted(f"sample-{index}" for index in range(sample_count))
+
+
+def test_concat_experiences_aligns_mismatched_info_keys():
+    # One sample reports an extra_logs key, the other does not (#1480).
+    with_key = _make_experience(0, 4, info={"reward": torch.tensor([1.0]), "step_count": torch.tensor([3])})
+    without_key = _make_experience(1, 4, info={"reward": torch.tensor([2.0])})
+
+    batch = Experience.concat_experiences([with_key, without_key], pad_token_id=0)
+
+    assert batch.info["reward"].tolist() == [1.0, 2.0]
+    assert batch.info["step_count"].tolist() == [3, 0]
+    assert batch.info["step_count"].dtype == torch.int64
+
+    # The aligned batch survives the replay buffer round trip.
+    items = split_experience_batch(batch)
+    assert [item.info["step_count"].item() for item in items] == [3, 0]
+    rebatched = make_experience_batch(items)
+    assert [v.item() for v in rebatched.info["step_count"]] == [3, 0]
+
+
+def test_concat_experiences_fills_sample_with_no_info_keys():
+    empty = _make_experience(0, 4)
+    with_key = _make_experience(1, 4, info={"step_count": torch.tensor([5])})
+
+    batch = Experience.concat_experiences([empty, with_key], pad_token_id=0)
+
+    assert batch.info["step_count"].tolist() == [0, 5]
+    assert len(split_experience_batch(batch)) == 2
+
+    # A key no sample reports stays absent.
+    batch = Experience.concat_experiences([_make_experience(0, 4), _make_experience(1, 4)], pad_token_id=0)
+    assert "step_count" not in batch.info
+
+
+def test_concat_experiences_uniform_info_keys_unchanged():
+    first = _make_experience(0, 4, info={"reward": torch.tensor([1.0]), "step_count": torch.tensor([3])})
+    second = _make_experience(1, 4, info={"reward": torch.tensor([2.0]), "step_count": torch.tensor([4])})
+
+    batch = Experience.concat_experiences([first, second], pad_token_id=0)
+
+    assert batch.info["reward"].tolist() == [1.0, 2.0]
+    assert batch.info["step_count"].tolist() == [3, 4]
+
+
+def test_make_experience_batch_aligns_mismatched_info_keys():
+    # Single-sample items from different steps can carry different keys.
+    with_key = _make_experience(0, 4, info={"step_count": torch.tensor(3.0)})
+    without_key = _make_experience(1, 4, info={"reward": torch.tensor(1.0)})
+
+    batch = make_experience_batch([with_key, without_key])
+
+    assert [v.item() for v in batch.info["step_count"]] == [3.0, 0.0]
+    assert [v.item() for v in batch.info["reward"]] == [0.0, 1.0]

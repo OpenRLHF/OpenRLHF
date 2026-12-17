@@ -114,15 +114,33 @@ class Experience:
         elif isinstance(items[0], list):
             return list(itertools.chain.from_iterable(items))
         elif isinstance(items[0], dict):
-            result = {}
-            # Collect all values for each key
+            # Keys can differ per sample (e.g. optional extra_logs); fill a
+            # missing key with zeros so each entry has one value per sample.
+            counts = []
             for d in items:
-                for key, value in d.items():
-                    if key not in result:
-                        result[key] = []
-                    result[key].append(value)
-            # Merge all values for each key at once
-            return {key: Experience._merge_item(values, pad_value) for key, values in result.items()}
+                sizes = [
+                    len(v) for v in d.values() if isinstance(v, list) or (isinstance(v, torch.Tensor) and v.dim())
+                ]
+                counts.append(sizes[0] if sizes else None)
+            result = {}
+            for key in dict.fromkeys(k for d in items for k in d):
+                present = next(d[key] for d in items if key in d)
+                values = []
+                for d, count in zip(items, counts):
+                    if key in d:
+                        values.append(d[key])
+                    elif isinstance(present, torch.Tensor):
+                        n = count if count is not None else (len(present) if present.dim() else 1)
+                        shape = (n,) + present.shape[1:] if present.dim() else present.shape
+                        values.append(torch.zeros(shape, dtype=present.dtype, device=present.device))
+                    elif isinstance(present, list):
+                        values.append([0] * (count if count is not None else len(present)))
+                    elif isinstance(present, dict):
+                        values.append({})
+                    else:
+                        values.append(0)
+                result[key] = Experience._merge_item(values, pad_value)
+            return result
         elif items[0] is None:
             return None
         else:
@@ -216,10 +234,19 @@ def make_experience_batch(items: List[Experience], packing_samples=False) -> Exp
                 raise ValueError(f"Unsupported tensor field batching rule for {f.name}")
         elif isinstance(first, dict):
             kwargs[f.name] = {}
-            for key in first.keys():
-                vals = [getattr(item, f.name)[key] for item in items]
-                if not vals:
-                    continue
+            # Items can carry different info keys; fill missing ones with
+            # zeros instead of dropping the key or raising KeyError.
+            for key in dict.fromkeys(k for item in items for k in getattr(item, f.name)):
+                present = next(getattr(item, f.name)[key] for item in items if key in getattr(item, f.name))
+                if isinstance(present, torch.Tensor):
+                    fill = torch.zeros_like(present)
+                elif isinstance(present, (int, float)):
+                    fill = type(present)(0)
+                elif isinstance(present, list):
+                    fill = []
+                else:
+                    fill = type(present)()
+                vals = [getattr(item, f.name).get(key, fill) for item in items]
                 first_type = type(vals[0])
                 if not all(isinstance(v, first_type) for v in vals):
                     raise TypeError(f"Inconsistent types in {f.name}[{key}]")
