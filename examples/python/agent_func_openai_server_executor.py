@@ -107,8 +107,14 @@ class AgentExecutor(AgentExecutorBase):
 
             session_id = body.get("session_id", uuid4().hex)
             max_tokens = body.get("max_tokens", executor.sampling_params.max_tokens)
-            temperature = body.get("temperature", executor.sampling_params.temperature)
-            top_p = body.get("top_p", executor.sampling_params.top_p)
+            # The rollout policy owns sampling: the recorded logprobs must match
+            # the actor's temperature/top_p, so a request may not override them.
+            for key in ("temperature", "top_p"):
+                if body.get(key) is not None and body[key] != getattr(executor.sampling_params, key):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Request {key}={body[key]} differs from the executor's {key}={getattr(executor.sampling_params, key)}",
+                    )
             include_logprobs = body.get("logprobs", False)
             top_logprobs = body.get("top_logprobs", 1)
 
@@ -135,11 +141,16 @@ class AgentExecutor(AgentExecutorBase):
                     detail=f"Prompt ({len(prompt_token_ids)}) exceeds max_length ({executor.max_length})",
                 )
 
+            # Request the executor's logprobs whenever IS correction needs them,
+            # even if the client did not ask: otherwise the trace (and the
+            # stitched rollout logprobs) silently stay 0.0.
+            executor_logprobs = executor.sampling_params.logprobs or 0
+            n_logprobs = max(top_logprobs if include_logprobs else 0, executor_logprobs) or None
             sp = SamplingParams(
                 max_tokens=min(max_tokens, remaining),
-                temperature=temperature,
-                top_p=top_p,
-                logprobs=top_logprobs if include_logprobs else None,
+                temperature=executor.sampling_params.temperature,
+                top_p=executor.sampling_params.top_p,
+                logprobs=n_logprobs,
             )
             output = await executor.llm_engine.generate(prompt_token_ids, sp)
             gen = output.outputs[0]
@@ -148,29 +159,33 @@ class AgentExecutor(AgentExecutorBase):
 
             executor._session_buffers[session_id] = prompt_token_ids + gen_ids
 
-            # Build OpenAI-format logprobs and trace logprobs in one pass
+            # Build OpenAI-format logprobs and trace logprobs in one pass.
+            # The trace keeps the logprobs whenever the engine returned them;
+            # the client only sees them if it asked for them.
             logprobs_content = None
             trace_logprobs = None
-            if include_logprobs and gen.logprobs:
-                logprobs_content = []
+            if gen.logprobs:
                 trace_logprobs = []
+                if include_logprobs:
+                    logprobs_content = []
                 for i, lp_dict in enumerate(gen.logprobs):
                     tid = gen_ids[i]
                     token_lp = lp_dict.get(tid)
                     lp_val = token_lp.logprob if token_lp else 0.0
                     trace_logprobs.append(lp_val)
-                    logprobs_content.append(
-                        {
-                            "token": executor.hf_tokenizer.decode([tid]),
-                            "logprob": lp_val,
-                            "bytes": None,
-                            "token_id": tid,
-                            "top_logprobs": [
-                                {"token": executor.hf_tokenizer.decode([t]), "token_id": t, "logprob": lp.logprob}
-                                for t, lp in lp_dict.items()
-                            ],
-                        }
-                    )
+                    if include_logprobs:
+                        logprobs_content.append(
+                            {
+                                "token": executor.hf_tokenizer.decode([tid]),
+                                "logprob": lp_val,
+                                "bytes": None,
+                                "token_id": tid,
+                                "top_logprobs": [
+                                    {"token": executor.hf_tokenizer.decode([t]), "token_id": t, "logprob": lp.logprob}
+                                    for t, lp in lp_dict.items()
+                                ],
+                            }
+                        )
 
             trace = {
                 "prompt_token_ids": prompt_token_ids,
