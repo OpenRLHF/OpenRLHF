@@ -145,7 +145,20 @@ def _parse_latex(expr: str) -> str:
     expr = expr.replace("\\tfrac", "\\frac")
     expr = expr.replace("\\dfrac", "\\frac")
     expr = expr.replace("\\frac", " \\frac")
-    expr = latex2text.LatexNodes2Text().latex_to_text(expr)
+
+    def render_fraction(node, l2tobj):
+        # The default "%s/%s" loses grouping in e.g. 1/(2+3). Keep simple
+        # fractions bare so mixed numbers still normalize to sums.
+        numerator, denominator = (l2tobj.node_to_text(arg).strip() for arg in node.nodeargd.argnlist)
+        if re.fullmatch(r"-?\d+", numerator) and denominator.isdigit():
+            return f"{numerator}/{denominator}"
+        return f"({numerator})/({denominator})"
+
+    converter = latex2text.LatexNodes2Text()
+    converter.latex_context.add_context_category(
+        "math-fractions", macros=[latex2text.MacroTextSpec("frac", simplify_repl=render_fraction)], prepend=True
+    )
+    expr = converter.latex_to_text(expr)
     expr = expr.replace("√", "sqrt")
     expr = expr.replace("π", "pi")
     expr = expr.replace("∞", "inf")
