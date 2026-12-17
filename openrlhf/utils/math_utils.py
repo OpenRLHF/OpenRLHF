@@ -356,6 +356,12 @@ def grade_answer_sympy(given_answer: str, ground_truth: str) -> bool:
         return True
     if not given_normalized:
         return False
+    # _normalize expands million/billion/trillion into powers of ten. Compare
+    # standalone values exactly without sending 10^12 through symbolic evaluation.
+    for scaled, integer in ((given_normalized, ground_truth_normalized), (ground_truth_normalized, given_normalized)):
+        scale = re.fullmatch(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+))\*10\^(6|9|12)", scaled)
+        if scale and re.fullmatch(r"-?\d+", integer):
+            return Decimal(f"{scale[1]}e{scale[2]}") == Decimal(integer)
     ground_truth_elems = split_tuple(ground_truth_normalized)
     given_elems = split_tuple(given_normalized)
     if len(ground_truth_elems) > 1 and (
