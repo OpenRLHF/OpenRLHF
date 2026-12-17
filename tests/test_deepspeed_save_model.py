@@ -18,9 +18,12 @@ import importlib.machinery
 import sys
 import tempfile
 import types
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
+import torch
 import torch.nn as nn
 
 peft = pytest.importorskip("peft")
@@ -179,3 +182,49 @@ def test_save_model_vision_language_saves_the_processor(ds_module, monkeypatch):
 
     assert loaded_from == ["base-model"]
     assert saved == ["processor", "tokenizer"]
+
+
+@pytest.mark.parametrize("save_fails", [False, True])
+def test_best_checkpoint_replacement_waits_for_success(ds_module, tmp_path, save_fails):
+    strategy = _strategy(ds_module)
+    strategy.is_rank_0 = lambda: True
+    strategy.print = lambda *args: None
+    previous = tmp_path / "best_global_step1"
+    previous.mkdir()
+    torch.save({"step": 1}, previous / "model.pt")
+    strategy._write_ckpt_metric(previous, 0.5, metric_key="eval_math_pass1")
+    (tmp_path / "latest").write_text(previous.name)
+    regular = tmp_path / "global_step1"
+    regular.mkdir()
+    torch.save({"step": 1}, regular / "model.pt")
+    previous_exists_during_save = []
+
+    def save_checkpoint(save_dir, tag, client_state, save_latest):
+        previous_exists_during_save.append(previous.exists())
+        if save_fails:
+            raise OSError("checkpoint storage is full")
+        target = Path(save_dir) / tag
+        target.mkdir()
+        torch.save({"step": 2, **client_state}, target / "model.pt")
+        if save_latest:
+            (Path(save_dir) / "latest").write_text(tag)
+        return True
+
+    model = MagicMock(spec=ds_module.deepspeed.DeepSpeedEngine)
+    model.save_checkpoint.side_effect = save_checkpoint
+    kwargs = {"tag": "best_global_step2", "metric_value": 0.8, "metric_key": "eval_math_pass1"}
+    if save_fails:
+        with pytest.raises(OSError, match="checkpoint storage is full"):
+            strategy.save_ckpt(model, tmp_path, **kwargs)
+        assert torch.load(previous / "model.pt", weights_only=True) == {"step": 1}
+        assert strategy._read_ckpt_metric(previous) == 0.5
+        assert (tmp_path / "latest").read_text() == previous.name
+    else:
+        strategy.save_ckpt(model, tmp_path, **kwargs)
+        assert not previous.exists()
+        assert torch.load(tmp_path / kwargs["tag"] / "model.pt", weights_only=True) == {"step": 2}
+        assert strategy._read_ckpt_metric(tmp_path / kwargs["tag"]) == 0.8
+        assert (tmp_path / "latest").read_text() == kwargs["tag"]
+
+    assert previous_exists_during_save == [True]
+    assert torch.load(regular / "model.pt", weights_only=True) == {"step": 1}
