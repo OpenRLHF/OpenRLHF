@@ -12,6 +12,82 @@ from tests.test_experience import Experience
 from tests.test_loss_aggregation import _loss_module
 
 
+@pytest.mark.parametrize(
+    "answer, target, expected",
+    [
+        ("9007199254740993", "9007199254740992", False),
+        ("-9007199254740993", "-9007199254740992", False),
+        ("9007199254740992.5", "9007199254740992", False),
+        ("-9007199254740992.5", "-9007199254740992", False),
+        ("9,007", "9008", False),
+        ("1e30", "1000000000000000019884624838656", False),
+        ("1000000000000000000000000000001", "1e30", False),
+        ("9007199254740993.0", "9007199254740993", True),
+        ("9,007", "9007", True),
+        ("9.007199254740993e15", "9007199254740993", True),
+        ("1e30", "1000000000000000000000000000000", True),
+        ("-9.007199254740993e15", "-9007199254740993", True),
+        ("2.00000001", "2", True),
+        ("1.99999999", "2", True),
+        ("-1.99999999", "-2", True),
+        ("2.000001", "2", False),
+        ("12.5", "12", False),
+        ("42", "43", False),
+        ("42.0", "42", True),
+    ],
+)
+def test_math_reward_preserves_integer_precision(answer, target, expected):
+    from examples.python.math_reward_func import reward_func
+    from openrlhf.utils.math_utils import grade_answer
+
+    assert grade_answer(answer, target) is expected
+    reward = reward_func([f"question: \\boxed{{{answer}}}"], ["question: "], [target])
+    assert reward["rewards"].tolist() == [float(expected)]
+    assert reward["scores"].tolist() == [float(expected)]
+    assert reward["extra_logs"]["math_accuracy"].item() == float(expected)
+
+
+@pytest.mark.parametrize(
+    "answer, target, expected",
+    [
+        ("1,234,567", "1234567", True),
+        ("12,345,678", "12345678", True),
+        ("123,456,789", "123456789", True),
+        ("1,234,567,890", "1234567890", True),
+        ("12,345,678,901", "12345678901", True),
+        ("123,456,789,012", "123456789012", True),
+        ("1,234,567,890,123", "1234567890123", True),
+        ("-1,234,567,890", "-1234567890", True),
+        ("1,234,567,890.5", "1234567890.5", True),
+        ("(1,234,567,890, 9)", "(1234567890, 9)", True),
+        ("1,234,567,890 cm", "1234567890 cm", True),
+        ("-1,234,567", "-1234567", True),
+        ("+1,234,567", "1234567", True),
+        ("1,234,567.5", "1234567.5", True),
+        ("(1,234,567, 9)", "(1234567, 9)", True),
+        ("1,234,567 cm", "1234567 cm", True),
+        ("1,234", "1234", True),
+        ("12,345", "12345", True),
+        ("1234567", "1234567", True),
+        ("(1,2)", "(1,2)", True),
+        ("(1,2)", "(12)", False),
+        ("(1,2,3)", "123", False),
+        ("12,34", "1234", False),
+        ("1,2345", "12345", False),
+        ("1,234,567", "1234568", False),
+    ],
+)
+def test_math_reward_preserves_adjacent_thousands_groups(answer, target, expected):
+    from examples.python.math_reward_func import reward_func
+    from openrlhf.utils.math_utils import grade_answer
+
+    assert grade_answer(answer, target) is expected
+    reward = reward_func([f"question: \\boxed{{{answer}}}"], ["question: "], [target])
+    assert reward["rewards"].tolist() == [float(expected)]
+    assert reward["scores"].tolist() == [float(expected)]
+    assert reward["extra_logs"]["math_accuracy"].item() == float(expected)
+
+
 @pytest.fixture
 def maker_module(agent_modules, monkeypatch):
     monkeypatch.setitem(sys.modules, "openrlhf.models.utils", sys.modules[_loss_module.__package__ + ".utils"])
@@ -23,6 +99,24 @@ def maker_module(agent_modules, monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize("gamma,lambd", [(0.9, 0.8), (1.0, 0.0), (1.0, 1.0)])
+@pytest.mark.parametrize("value_dtype", [torch.float32, torch.bfloat16])
+def test_gae_skips_observation_tokens(maker_module, gamma, lambd, value_dtype):
+    maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
+    # Both rows contain the same two actions; only the first has an intervening tool observation.
+    mask = torch.tensor([[1, 0, 0, 1], [0, 1, 1, 0]], dtype=torch.bool)
+    values = torch.tensor([[0.25, 3.0, 4.0, 0.75], [0.0, 0.25, 0.75, 0.0]], dtype=value_dtype)
+    rewards = torch.tensor([[0.0, 2.0, 3.0, 1.0], [0.0, 0.0, 1.0, 0.0]])
+    advantages, returns = maker.get_advantages_and_returns(values, rewards, mask, gamma, lambd)
+
+    # The terminal advantage is 1 - 0.75. The preceding action bootstraps from 0.75.
+    expected = torch.tensor([gamma * 0.75 - 0.25 + gamma * lambd * 0.25, 0.25]).repeat(2)
+    torch.testing.assert_close(advantages[mask], expected)
+    torch.testing.assert_close(returns[mask], expected + values[mask])
+    assert not advantages[~mask].any()
+    assert not returns[~mask].any()
 
 
 @pytest.mark.parametrize(
@@ -147,3 +241,125 @@ def test_flash_reinforce_centers_on_the_rollout_batch_mean_without_whitening(mak
     result = maker.compute_advantages_and_returns([experience])[0]
     torch.testing.assert_close(result.advantages, torch.tensor([0.75, -0.25, -0.25, -0.25])[:, None].expand(-1, 2))
     torch.testing.assert_close(result.advantages, result.returns)
+
+
+@pytest.mark.parametrize(
+    "num_samples, micro_batch_size, num_actors",
+    [(1024, 16, 4), (672, 16, 4), (100, 8, 4), (5, 1, 4), (7, 16, 2), (3, 2, 1)],
+)
+def test_static_rollout_split_gives_every_rank_the_same_number_of_batches(
+    maker_module, monkeypatch, num_samples, micro_batch_size, num_actors
+):
+    monkeypatch.setattr(maker_module, "ceildiv", lambda a, b: -(a // -b), raising=False)
+    maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
+    maker.tokenizer = SimpleNamespace(pad_token_id=0)
+    maker.args = SimpleNamespace(
+        train=SimpleNamespace(dynamic_batch_enable=False),
+        actor=SimpleNamespace(num_nodes=1, num_gpus_per_node=num_actors),
+        ds=SimpleNamespace(ring_attn_size=1, tensor_parallel_size=1),
+        rollout=SimpleNamespace(micro_batch_size=micro_batch_size),
+    )
+    samples = [Experience(sequences=torch.tensor([[i]])) for i in range(num_samples)]
+
+    batches = maker.split_rollout_samples(samples)
+
+    # RayActorGroup.async_run_method_batch hands each rank one contiguous chunk of batches.
+    per_rank = len(batches) // num_actors
+    assert len(batches) == per_rank * num_actors
+    rank_samples = [sum(len(b.index) for b in batches[r * per_rank : (r + 1) * per_rank]) for r in range(num_actors)]
+    assert max(rank_samples) - min(rank_samples) <= 1
+    assert [i for b in batches for i in b.index] == list(range(num_samples))
+    if num_samples % (micro_batch_size * num_actors) == 0:
+        assert all(len(b.index) == micro_batch_size for b in batches)
+
+
+@pytest.mark.parametrize("gamma", [0.0, 0.5, 0.95, 1.0])
+def test_reinforce_discount_skips_non_action_observation_tokens(maker_module, gamma):
+    maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
+    rewards = torch.tensor([[0.0, 0.0, 1.0]])
+    action_mask = torch.tensor([[True, False, True]])
+
+    returns = maker.get_cumulative_returns(rewards, action_mask, gamma)
+
+    expected = torch.tensor([[gamma, 0.0, 1.0]])
+    torch.testing.assert_close(returns * action_mask, expected)
+
+
+def test_reinforce_mask_none_keeps_position_discount(maker_module):
+    maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
+    rewards = torch.tensor([[0.2, 0.0, 1.0]])
+
+    returns = maker.get_cumulative_returns(rewards, None, 0.5)
+
+    torch.testing.assert_close(returns, torch.tensor([[0.45, 0.5, 1.0]]))
+
+
+def test_reinforce_action_returns_handle_mixed_gaps_padding_and_kl_rewards(maker_module):
+    maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
+    rewards = torch.tensor(
+        [
+            [0.2, 9.0, 1.0, 8.0, 8.0, 8.0],
+            [0.3, 0.4, 7.0, 7.0, 7.0, 7.0],
+            [0.1, 6.0, 6.0, 0.5, 6.0, 1.5],
+        ]
+    )
+    action_mask = torch.tensor(
+        [
+            [True, False, True, False, False, False],
+            [True, True, False, False, False, False],
+            [True, False, False, True, False, True],
+        ]
+    )
+
+    returns = maker.get_cumulative_returns(rewards, action_mask, 0.5)
+
+    expected = torch.tensor(
+        [
+            [0.7, 0.0, 1.0, 0.0, 0.0, 0.0],
+            [0.5, 0.4, 0.0, 0.0, 0.0, 0.0],
+            [0.725, 0.0, 0.0, 1.25, 0.0, 1.5],
+        ]
+    )
+    torch.testing.assert_close(returns * action_mask, expected)
+
+
+def test_reinforce_action_returns_reach_policy_loss_gradient(maker_module):
+    maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
+    rewards = torch.tensor([[0.0, 0.0, 1.0]])
+    action_mask = torch.tensor([[True, False, True]])
+    returns = maker.get_cumulative_returns(rewards, action_mask, 0.5)
+    log_probs = torch.zeros_like(returns, requires_grad=True)
+
+    loss, *_ = _loss_module.PolicyLoss()(log_probs, log_probs.detach(), returns, action_mask)
+    loss.backward()
+
+    torch.testing.assert_close(log_probs.grad, torch.tensor([[-0.25, 0.0, -0.5]]))
+
+
+def test_reinforce_processing_preserves_masked_kl_and_policy_gradient(maker_module):
+    maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
+    maker.advantage_estimator = "reinforce"
+    maker.kl_ctl = SimpleNamespace(value=1.0)
+    maker.strategy = SimpleNamespace(
+        args=SimpleNamespace(
+            rollout=SimpleNamespace(n_samples_per_prompt=1),
+            reward=SimpleNamespace(clip_range=None),
+            algo=SimpleNamespace(advantage=SimpleNamespace(estimator="reinforce", gamma=0.5, no_std_norm=True)),
+        )
+    )
+    experience = Experience(
+        index=[0],
+        rewards=torch.tensor([1.0]),
+        action_mask=torch.tensor([[True, False, True]]),
+        kl=torch.tensor([[0.1, 0.0, 0.2]]),
+        values=torch.zeros(1, 3),
+        info={"reward": torch.tensor([1.0])},
+    )
+
+    result = maker.compute_advantages_and_returns([experience])[0]
+    log_probs = torch.zeros_like(result.advantages, requires_grad=True)
+    loss, *_ = _loss_module.PolicyLoss()(log_probs, log_probs.detach(), result.advantages, result.action_mask)
+    loss.backward()
+
+    torch.testing.assert_close(result.returns * result.action_mask, torch.tensor([[0.3, 0.0, 0.8]]))
+    torch.testing.assert_close(log_probs.grad, torch.tensor([[0.125, 0.0, -0.125]]))

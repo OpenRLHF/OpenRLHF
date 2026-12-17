@@ -4,21 +4,21 @@
 <div align="center">
 <p align="center">
       <a href="https://github.com/OpenRLHF/OpenRLHF/graphs/contributors">
-        <img alt="GitHub Contributors" src="https://img.shields.io/github/contributors/OpenRLHF/OpenRLHF" />
+        <img alt="GitHub Contributors" src="https://badgen.net/badge/GitHub/contributors/0088ff" />
       </a>
       <a href="https://github.com/OpenRLHF/OpenRLHF/issues">
-        <img alt="Issues" src="https://img.shields.io/github/issues/OpenRLHF/OpenRLHF?color=0088ff" />
+        <img alt="Issues" src="https://badgen.net/github/open-issues/OpenRLHF/OpenRLHF?color=0088ff" />
       </a>
       <a href="https://github.com/OpenRLHF/OpenRLHF/discussions">
-        <img alt="Issues" src="https://img.shields.io/github/discussions/OpenRLHF/OpenRLHF?color=0088ff" />
+        <img alt="Discussions" src="https://badgen.net/badge/GitHub/discussions/0088ff" />
       </a>
       <a href="https://github.com/OpenRLHF/OpenRLHF/pulls">
-        <img alt="GitHub pull requests" src="https://img.shields.io/github/issues-pr/OpenRLHF/OpenRLHF?color=0088ff" />
+        <img alt="GitHub pull requests" src="https://badgen.net/github/open-prs/OpenRLHF/OpenRLHF?color=0088ff&label=pull%20requests" />
       </a>
       <a href="https://github.com/OpenRLHF/OpenRLHF/stargazers">
-        <img alt="GitHub stars" src="https://img.shields.io/github/stars/OpenRLHF/OpenRLHF?color=ccf" />
+        <img alt="GitHub stars" src="https://badgen.net/github/stars/OpenRLHF/OpenRLHF?color=ccf" />
       </a>
-      <a href="https://deepwiki.com/OpenRLHF/OpenRLHF"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki"></a>
+      <a href="https://deepwiki.com/OpenRLHF/OpenRLHF"><img alt="Ask DeepWiki" src="https://badgen.net/badge/Ask/DeepWiki/0088ff" /></a>
       <br>
       <em>オープンソース / 包括的 / 軽量 / 使いやすい</em>
     </p>
@@ -53,6 +53,7 @@ OpenRLHFは、**Ray + vLLM分散アーキテクチャ**と**統一エージェ�
 <details>
 <summary>ニュースを表示</summary>
 
+- [2026/12] OpenRLHF が [REINFORCE-K](https://www.alphaxiv.org/abs/2612.reinforce-k-asynchronous-rl) をサポート — KL 正則化付き重要度サンプリングによる安定した非同期 RL。vLLM logprob に対するクリップなしの厳密な重要度重みに、ロールアウト方策への reverse-KL ペナルティを加える。設定の組み合わせだけで実現（`--algo.kl.ref rollout`、参照モデル不要）。学習スクリプト：[train_reinforce_k_ray_agent_async.sh](./examples/scripts/train_reinforce_k_ray_agent_async.sh)
 - [2026/9] OpenRLHF が [FlashREINFORCE](https://www.researchgate.net/publication/414274571_FlashREINFORCE_FLASHREINFORCE_CRITIC-FREE_SINGLE-ROLLOUT_ASYNCHRONOUS_RL_FOR_AGENTIC_LANGUAGE_MODELS) をサポート — エージェント LLM 向けの critic なし・単一ロールアウト非同期 RL。設定の組み合わせだけで実現（`--algo.advantage.estimator flash_reinforce`、vLLM logprob に対する binary-KL 信頼領域、サンプル平均集約）。学習スクリプト：[train_flash_reinforce_ray_agent_async.sh](./examples/scripts/train_flash_reinforce_ray_agent_async.sh)
 - [2026/2] [ProRL V2](https://developer.nvidia.com/blog/scaling-llm-reinforcement-learning-with-prolonged-training-using-prorl-v2/) がREINFORCE++-baselineを使用して長期RL学習で最先端の1.5B推論モデルを学習。学習スクリプト：[train_prorlv2_math_hybrid_engine.sh](./examples/scripts/train_prorlv2_math_hybrid_engine.sh)
 - [2025/10] [ScaleRL](https://arxiv.org/abs/2510.13786) が大規模学習シナリオにおけるREINFORCE++-baselineの有効性を検証。[REINFORCE++スライド](https://docs.google.com/presentation/d/1stieP_3PM1z4Hq1YWR3GywFkxcHEAlstXMaS23KlGN4)をリリース
@@ -188,6 +189,7 @@ OpenRLHFは、実践ガイドとコミュニティのベストプラクティス
 | **GRPO** | `group_norm` | グループ正規化 | バッチベースの学習 |
 | **Dr. GRPO** | `dr_grpo` | 簡略化されたGRPO | ローカル`/std`正規化の削除 |
 | **FlashREINFORCE** | `flash_reinforce` | critic なしの単一ロールアウト RL：バッチ平均ベースライン + vLLM logprob に対する binary-KL 信頼領域 | プロンプトごとに 1 ロールアウトの非同期エージェント RL（[スクリプト](examples/scripts/train_flash_reinforce_ray_agent_async.sh)） |
+| **REINFORCE-K** | `dr_grpo` + `--algo.kl.ref rollout` | vLLM logprob に対するクリップなしのトークン単位 IS + ロールアウト方策への reverse-KL ペナルティ。参照モデル不要 | vLLM と trainer のトークン確率がずれる非同期 RL（[スクリプト](examples/scripts/train_reinforce_k_ray_agent_async.sh)） |
 
 </details>
 
@@ -288,17 +290,16 @@ OpenRLHFは、エージェントベースの柔軟性を備えた完全なRLHF�
 ```bash
 # 1. Dockerコンテナを起動
 docker run --runtime=nvidia -it --rm --shm-size="10g" --cap-add=SYS_ADMIN \
-  -v $PWD:/openrlhf nvcr.io/nvidia/pytorch:26.03-py3 bash
+  -e PIP_BREAK_SYSTEM_PACKAGES=1 -v $PWD:/openrlhf pytorch/pytorch:2.14.0-cuda13.0-cudnn9-devel bash
 
-# 2. 競合するパッケージをクリーンアップ
-sudo pip uninstall xgboost transformer_engine flash_attn pynvml -y
-
-# 3. OpenRLHFをインストール（1つ選択）
+# 2. OpenRLHFをインストール（1つ選択）
 pip install openrlhf                    # 基本
-pip install openrlhf[vllm]              # + vLLM 0.29.0（推奨）
+pip install openrlhf[vllm]              # + vLLM 0.34.0（推奨）
 pip install openrlhf[vllm_latest]       # + 最新vLLM
 pip install openrlhf[vllm,ring,liger]   # + すべての最適化
 ```
+
+FlashAttention 2はビルド済みカーネルとして提供され、transformersが初回使用時にHugging Face Hubからダウンロードするため（約1 GB）、コンパイルは不要です。RingAttention、インターネットに接続できないクラスター、およびNVIDIAドライバーが580より古いホストでは、代わりに[Dockerfile](./dockerfile/Dockerfile)でビルドしたイメージを使用してください：`docker build -t openrlhf dockerfile`。このイメージにはFlashAttention 2パッケージ自体とCUDA前方互換ライブラリが含まれています。
 
 **代替：ソースからインストール**
 
@@ -309,7 +310,7 @@ pip install -e .
 ```
 
 > [!TIP]
-> 最高のパフォーマンスのために**vLLM 0.29.0+**を推奨します。[Dockerfiles](./dockerfile/)と[Nvidia-Dockerインストールスクリプト](./examples/scripts/nvidia_docker_install.sh)を参照してください。
+> 最高のパフォーマンスのために**vLLM 0.34.0+**を推奨します。[Dockerfiles](./dockerfile/)と[Nvidia-Dockerインストールスクリプト](./examples/scripts/nvidia_docker_install.sh)を参照してください。
 
 詳細な使用方法、データセット準備、学習例については、英語版READMEの該当セクションを参照してください。
 

@@ -38,8 +38,10 @@ def train(args):
     # init vllm / actor /critic /ref /reward model
     # if colocated, create placement group for actor and ref model explicitly.
     pg = None
+    # --algo.kl.ref rollout reads the reference log-probs from vLLM, so no reference model is loaded.
+    use_ref_model = args.algo.kl.init_coef > 0 and args.algo.kl.ref == "model"
     if args.train.colocate_actor_ref or args.train.colocate_all:
-        if args.algo.kl.init_coef > 0:
+        if use_ref_model:
             assert (
                 args.actor.num_nodes == args.ref.num_nodes
                 and args.actor.num_gpus_per_node == args.ref.num_gpus_per_node
@@ -75,7 +77,11 @@ def train(args):
             pg if args.train.colocate_all and not args.train.async_enable else None,
             args.vllm.gpu_memory_utilization,
             args.vllm.enable_sleep,
-            "processed_logprobs" if args.algo.advantage.is_correction_level != "off" else None,
+            (
+                "processed_logprobs"
+                if args.algo.advantage.is_correction_level != "off" or args.algo.kl.ref == "rollout"
+                else None
+            ),
             agent_func_path=args.train.agent_func_path,
             remote_rm_url=args.reward.remote_url,
             max_images_per_prompt=getattr(args.data, "max_images_per_prompt", 0),
@@ -90,7 +96,7 @@ def train(args):
         duplicate_actors=args.ds.ring_attn_size * args.ds.tensor_parallel_size,
     )
 
-    if args.algo.kl.init_coef > 0:
+    if use_ref_model:
         ref_model = RayActorGroup(
             args.ref.num_nodes,
             args.ref.num_gpus_per_node,
@@ -237,8 +243,6 @@ if __name__ == "__main__":
         default=1,
         help="tensor parallel size of vLLM Engine for multi-GPU inference",
     )
-    parser.add_argument("--vllm.sync_backend", type=str, default="nccl", help="DeepSpeed -> vLLM weight sync backend")
-    parser.add_argument("--vllm.sync_with_ray", action="store_true", default=False)
     parser.add_argument("--vllm.enable_prefix_caching", action="store_true", default=False)
     parser.add_argument("--vllm.enforce_eager", action="store_true", default=False, help="Disable CUDA graph in vLLM")
     parser.add_argument(
@@ -452,6 +456,18 @@ if __name__ == "__main__":
         choices=["k1", "k2", "k3"],
         help=(
             "In GRPO, k3 is utilized as the loss function, while k2, when used as the loss, is nearly equivalent to k1."
+        ),
+    )
+    parser.add_argument(
+        "--algo.kl.ref",
+        type=str,
+        default="model",
+        choices=["model", "rollout"],
+        help=(
+            "What the KL loss compares the policy to. model (default): the frozen reference model (--ref.*). "
+            "rollout: the policy that sampled the tokens, read from the log-probs vLLM returns with them, so no "
+            "reference model is loaded. With --algo.kl.use_loss --algo.kl.estimator k2 and unclipped token-level "
+            "IS this is REINFORCE-K (examples/scripts/train_reinforce_k_ray_agent_async.sh)."
         ),
     )
     parser.add_argument(
@@ -732,6 +748,14 @@ if __name__ == "__main__":
     else:
         if args.algo.kl.estimator not in ["k1"]:
             print(f"Recommend setting {args.algo.kl.estimator} to 'k1' when not using KL as a loss.")
+
+    if args.algo.kl.ref == "rollout":
+        # The reference sampled the tokens itself, so there is no KL-as-reward path, and k1
+        # (log pi - log mu) as a loss would push the two apart; k2 = (log pi - log mu)^2 / 2 pulls
+        # them together on the sampled tokens.
+        assert (
+            args.algo.kl.use_loss and args.algo.kl.estimator == "k2"
+        ), "--algo.kl.ref rollout requires --algo.kl.use_loss --algo.kl.estimator k2"
 
     # Set vLLM generate_batch_size to rollout_batch_size if not specified
     if not args.rollout.vllm_generate_batch_size:

@@ -4,21 +4,21 @@
 <div align="center">
 <p align="center">
       <a href="https://github.com/OpenRLHF/OpenRLHF/graphs/contributors">
-        <img alt="GitHub Contributors" src="https://img.shields.io/github/contributors/OpenRLHF/OpenRLHF" />
+        <img alt="GitHub Contributors" src="https://badgen.net/badge/GitHub/contributors/0088ff" />
       </a>
       <a href="https://github.com/OpenRLHF/OpenRLHF/issues">
-        <img alt="Issues" src="https://img.shields.io/github/issues/OpenRLHF/OpenRLHF?color=0088ff" />
+        <img alt="Issues" src="https://badgen.net/github/open-issues/OpenRLHF/OpenRLHF?color=0088ff" />
       </a>
       <a href="https://github.com/OpenRLHF/OpenRLHF/discussions">
-        <img alt="Issues" src="https://img.shields.io/github/discussions/OpenRLHF/OpenRLHF?color=0088ff" />
+        <img alt="Discussions" src="https://badgen.net/badge/GitHub/discussions/0088ff" />
       </a>
       <a href="https://github.com/OpenRLHF/OpenRLHF/pulls">
-        <img alt="GitHub pull requests" src="https://img.shields.io/github/issues-pr/OpenRLHF/OpenRLHF?color=0088ff" />
+        <img alt="GitHub pull requests" src="https://badgen.net/github/open-prs/OpenRLHF/OpenRLHF?color=0088ff&label=pull%20requests" />
       </a>
       <a href="https://github.com/OpenRLHF/OpenRLHF/stargazers">
-        <img alt="GitHub stars" src="https://img.shields.io/github/stars/OpenRLHF/OpenRLHF?color=ccf" />
+        <img alt="GitHub stars" src="https://badgen.net/github/stars/OpenRLHF/OpenRLHF?color=ccf" />
       </a>
-      <a href="https://deepwiki.com/OpenRLHF/OpenRLHF"><img src="https://deepwiki.com/badge.svg" alt="Ask DeepWiki"></a>
+      <a href="https://deepwiki.com/OpenRLHF/OpenRLHF"><img alt="Ask DeepWiki" src="https://badgen.net/badge/Ask/DeepWiki/0088ff" /></a>
       <br>
       <em>开源 / 全面 / 轻量级 / 易用</em>
     </p>
@@ -53,6 +53,7 @@ OpenRLHF 是**首个**结合 **Ray + vLLM 分布式架构**与**统一 Agent 设
 <details>
 <summary>展开新闻</summary>
 
+- [2026/12] OpenRLHF 支持 [REINFORCE-K](https://www.alphaxiv.org/abs/2612.reinforce-k-asynchronous-rl) — 基于 KL 正则重要性采样的稳定异步 RL：对 vLLM logprob 使用精确、不裁剪的重要性权重，再加一项指向 rollout 策略的 reverse-KL 惩罚，仅由配置组合实现（`--algo.kl.ref rollout`，无需参考模型）。训练脚本：[train_reinforce_k_ray_agent_async.sh](./examples/scripts/train_reinforce_k_ray_agent_async.sh)
 - [2026/9] OpenRLHF 支持 [FlashREINFORCE](https://www.researchgate.net/publication/414274571_FlashREINFORCE_FLASHREINFORCE_CRITIC-FREE_SINGLE-ROLLOUT_ASYNCHRONOUS_RL_FOR_AGENTIC_LANGUAGE_MODELS) — 面向 agentic 语言模型的无 critic、单 rollout 异步 RL，仅由配置组合实现（`--algo.advantage.estimator flash_reinforce`、基于 vLLM logprob 的 binary-KL 信任域、样本均值聚合）。训练脚本：[train_flash_reinforce_ray_agent_async.sh](./examples/scripts/train_flash_reinforce_ray_agent_async.sh)
 - [2026/4] OpenRLHF 0.10 新增 **多轮 VLM RL** — 支持 prompt 和环境反馈（如截图）中均包含图像的多步交互。示例：[vlm_multiturn_agent.py](./examples/python/vlm_multiturn_agent.py)
 - [2026/4] OpenRLHF 0.10 新增 **VLM（视觉语言模型）RLHF 支持** — 支持 Qwen3.5 等 VLM 的端到端图像输入训练。训练脚本：[train_vlm_math_hybrid_engine.sh](./examples/scripts/train_vlm_math_hybrid_engine.sh)
@@ -190,6 +191,7 @@ OpenRLHF 实现了 **PPO、REINFORCE++、REINFORCE++-baseline、GRPO、RLOO**，
 | **GRPO** | `group_norm` | 组归一化 | 基于批次的训练 |
 | **Dr. GRPO** | `dr_grpo` | 简化的 GRPO | 移除局部 `/std` 归一化 |
 | **FlashREINFORCE** | `flash_reinforce` | 无 critic 的单 rollout RL：batch 均值基线 + 基于 vLLM logprob 的 binary-KL 信任域 | 每个 prompt 只采 1 条的异步 agentic RL（[脚本](examples/scripts/train_flash_reinforce_ray_agent_async.sh)） |
+| **REINFORCE-K** | `dr_grpo` + `--algo.kl.ref rollout` | 基于 vLLM logprob 的不裁剪 token 级 IS + 指向 rollout 策略的 reverse-KL 惩罚；无需参考模型 | vLLM 与 trainer 的 token 概率不一致的异步 RL（[脚本](examples/scripts/train_reinforce_k_ray_agent_async.sh)） |
 
 </details>
 
@@ -293,17 +295,16 @@ OpenRLHF 提供完整的 RLHF 流程，具有基于 Agent 的灵活性：
 ```bash
 # 1. 启动 Docker 容器
 docker run --runtime=nvidia -it --rm --shm-size="10g" --cap-add=SYS_ADMIN \
-  -v $PWD:/openrlhf nvcr.io/nvidia/pytorch:26.03-py3 bash
+  -e PIP_BREAK_SYSTEM_PACKAGES=1 -v $PWD:/openrlhf pytorch/pytorch:2.14.0-cuda13.0-cudnn9-devel bash
 
-# 2. 清理冲突包
-sudo pip uninstall xgboost transformer_engine flash_attn pynvml -y
-
-# 3. 安装 OpenRLHF（选择一个）
+# 2. 安装 OpenRLHF（选择一个）
 pip install openrlhf                    # 基础
-pip install openrlhf[vllm]              # + vLLM 0.29.0（推荐）
+pip install openrlhf[vllm]              # + vLLM 0.34.0（推荐）
 pip install openrlhf[vllm_latest]       # + 最新 vLLM
 pip install openrlhf[vllm,ring,liger]   # + 所有优化
 ```
+
+FlashAttention 2 以预编译内核的形式提供，由 transformers 在首次使用时从 Hugging Face Hub 下载（约 1 GB），无需编译。RingAttention、无法联网的集群，以及 NVIDIA 驱动低于 580 的主机，请改用 [Dockerfile](./dockerfile/Dockerfile) 构建的镜像，`docker build -t openrlhf dockerfile`：它自带 FlashAttention 2 软件包本身和 CUDA 向前兼容库。
 
 **替代方案：从源码安装**
 
@@ -314,7 +315,7 @@ pip install -e .
 ```
 
 > [!TIP]
-> 我们推荐 **vLLM 0.29.0+** 以获得最佳性能。参见 [Dockerfiles](./dockerfile/) 和 [Nvidia-Docker 安装脚本](./examples/scripts/nvidia_docker_install.sh)。
+> 我们推荐 **vLLM 0.34.0+** 以获得最佳性能。参见 [Dockerfiles](./dockerfile/) 和 [Nvidia-Docker 安装脚本](./examples/scripts/nvidia_docker_install.sh)。
 
 ### 准备数据集
 
@@ -363,7 +364,7 @@ deepspeed --module openrlhf.cli.train_sft \
    --train.batch_size 256 \
    --train.micro_batch_size 2 \
    --data.max_samples 500000 \
-   --actor.model_name_or_path meta-llama/Meta-Llama-3-8B \
+   --model.model_name_or_path meta-llama/Meta-Llama-3-8B \
    --ckpt.output_dir ./checkpoint/llama3-8b-sft \
    --ckpt.save_steps -1 \
    --logger.logging_steps 1 \
@@ -373,14 +374,14 @@ deepspeed --module openrlhf.cli.train_sft \
    --ds.packing_samples \
    --ds.param_dtype bf16 \
    --adam.lr 5e-6 \
-   --actor.gradient_checkpointing_enable \
+   --model.gradient_checkpointing_enable \
    --logger.wandb.key {wandb_token}
 
 # 附加选项：
 # --data.apply_chat_template                # 使用 HF tokenizer 聊天模板
 # --ds.ring_attn_size 2                      # 启用 RingAttention（先安装 ring_flash_attn）
 # --data.multiturn                          # 多轮微调损失
-# --actor.pretrain_mode_enable                      # 继续预训练模式
+# --model.pretrain_mode_enable                      # 继续预训练模式
 ```
 
 </details>
@@ -398,7 +399,7 @@ deepspeed --module openrlhf.cli.train_rm \
    --eval.steps -1 \
    --train.batch_size 256 \
    --train.micro_batch_size 1 \
-   --actor.model_name_or_path OpenRLHF/Llama-3-8b-sft-mixture \
+   --model.model_name_or_path OpenRLHF/Llama-3-8b-sft-mixture \
    --ds.param_dtype bf16 \
    --train.max_epochs 1 \
    --data.max_len 8192 \
@@ -406,16 +407,16 @@ deepspeed --module openrlhf.cli.train_rm \
    --adam.lr 9e-6 \
    --data.dataset OpenRLHF/preference_dataset_mixture2_and_safe_pku \
    --data.apply_chat_template \
-   --chosen_key chosen \
-   --rejected_key rejected \
+   --data.chosen_key chosen \
+   --data.rejected_key rejected \
    --ds.packing_samples \
-   --actor.gradient_checkpointing_enable \
+   --model.gradient_checkpointing_enable \
    --logger.wandb.key {wandb_token}
 ```
 
 </details>
 
-建议将奖励模型的 `--value_prefix_head` 选项设置为 `score`，以便我们可以使用 `AutoModelForSequenceClassification` 加载模型：
+建议将奖励模型的 `--ds.value_head_prefix` 选项设置为 `score`，以便我们可以使用 `AutoModelForSequenceClassification` 加载模型：
 
 ```python
 reward_model = AutoModelForSequenceClassification.from_pretrained(
@@ -466,9 +467,8 @@ ray job submit --address="http://127.0.0.1:8265" \
    --train.dynamic_batch_enable \
    --rollout.n_samples_per_prompt 1 \
    --train.max_epochs 1 \
-   --prompt_max_len 1024 \
+   --data.max_len 2048 \
    --data.max_samples 100000 \
-   --generate_max_len 1024 \
    --ds.zero_stage 3 \
    --ds.param_dtype bf16 \
    --actor.adam.lr 5e-7 \
@@ -480,7 +480,6 @@ ray job submit --address="http://127.0.0.1:8265" \
    --reward.normalize_enable \
    --actor.gradient_checkpointing_enable \
    --ds.packing_samples \
-   --vllm.sync_backend nccl \
    --vllm.enforce_eager \
    --vllm.enable_sleep \
    --ds.enable_sleep \
@@ -503,6 +502,7 @@ ray job submit --address="http://127.0.0.1:8265" \
 # --algo.advantage.is_correction_mode mask                      # 越界处理：mask（ICEPOP / seq-mask-tis）| clip（TIS，仅 token 级）
 # --algo.advantage.is_correction_gating ratio                   # 门控统计量：ratio（IS 权重）| binary_kl | tv（采样 token 上的信任域）
 # --algo.advantage.is_correction_threshold 0.5 5.0              # 门控统计量的 [low, high] 区间；只给一个值表示仅上界
+# --algo.kl.use_loss --algo.kl.estimator k2 --algo.kl.ref rollout  # KL loss 以 vLLM rollout logprob 为参考，而不是参考模型（REINFORCE-K）
 # --ckpt.best_metric_key eval_default_pass1                # 按评估指标保存最佳检查点（留空自动探测首个 pass1，'none' 禁用）
 # --actor.policy_loss_type gspo                             # 使用 GSPO 策略损失变体（默认为 'ppo'）
 ```
@@ -516,7 +516,7 @@ ray job submit --address="http://127.0.0.1:8265" \
 > [!NOTE]
 > **GPU 索引错误故障排除**：如果遇到 DeepSpeed GPU 设备设置问题，请设置 `export RAY_EXPERIMENTAL_NOSET_CUDA_VISIBLE_DEVICES=1`。
 
-📚 **更多示例**：参见 [example/scripts](./examples/scripts/) 和[文档](https://openrlhf.readthedocs.io/en/latest/usage.html)
+📚 **更多示例**：参见 [example/scripts](./examples/scripts/) 和[文档](https://openrlhf.readthedocs.io/en/latest/)
 
 ---
 
@@ -746,7 +746,6 @@ python -m openrlhf.cli.lora_combiner \
 
 1. **生成阶段**：最大化 `--rollout.micro_batch_size`，最小化 vLLM TP 大小
 2. **训练阶段**：最大化 `--train.micro_batch_size`，启用 `--ds.packing_samples`
-3. **vLLM**：始终使用 `--vllm.sync_backend nccl`
 
 > [!TIP]
 > **快速开始模板**：对于 8x A100（80GB），尝试混合引擎 + `--vllm.gpu_memory_utilization 0.5` + `--train.colocate_all`
