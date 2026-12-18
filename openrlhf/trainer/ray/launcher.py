@@ -186,8 +186,19 @@ class RewardModelActor(BaseModelActor):
         attention_mask: Optional[torch.Tensor] = None,
         packed_seq_lens=None,
         pad_sequence=False,
+        mm_train_inputs_list=None,
     ) -> torch.Tensor:
         device = torch.cuda.current_device()
+        unwrapped_model = (
+            self.strategy._unwrap_model(self.model)
+            if hasattr(self.strategy, "_unwrap_model")
+            else getattr(self.model, "module", self.model)
+        )
+        mm_inputs = {}
+        if mm_train_inputs_list and getattr(unwrapped_model, "is_vlm", False):
+            from openrlhf.utils.vlm_utils import merge_mm_train_inputs
+
+            mm_inputs = merge_mm_train_inputs(mm_train_inputs_list, device)
         with torch.no_grad():
             reward = self.model(
                 sequences.to(device),
@@ -195,6 +206,7 @@ class RewardModelActor(BaseModelActor):
                 ring_attn_group=self.strategy.ring_attn_group,
                 pad_sequence=True,
                 packed_seq_lens=packed_seq_lens,
+                **mm_inputs,
             )
         return reward.to("cpu")
 

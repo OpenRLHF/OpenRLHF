@@ -32,6 +32,7 @@ def train(args):
         init_value_head=True,
         value_head_prefix=args.ds.value_head_prefix,
         packing_samples=args.ds.packing_samples,
+        freeze_visual_encoder=args.model.freeze_visual_encoder,
     )
 
     # configure tokenizer
@@ -220,6 +221,12 @@ if __name__ == "__main__":
     # Models
     parser.add_argument("--model.model_name_or_path", type=str, default=None)
     parser.add_argument("--ds.value_head_prefix", type=str, default="score")
+    parser.add_argument(
+        "--model.freeze_visual_encoder",
+        action="store_true",
+        default=False,
+        help="Freeze vision encoder/projector parameters during VLM reward model training",
+    )
 
     # Context Parallel
     parser.add_argument("--ds.ring_attn_size", type=int, default=1, help="Ring attention group size")
@@ -291,6 +298,7 @@ if __name__ == "__main__":
     parser.add_argument("--data.prompt_key", type=str, default=None)
     parser.add_argument("--data.chosen_key", type=str, default="chosen")
     parser.add_argument("--data.rejected_key", type=str, default="rejected")
+    parser.add_argument("--data.image_key", type=str, default="images", help="Dataset key for VLM images")
     parser.add_argument("--data.input_template", type=str, default=None)
     parser.add_argument(
         "--data.apply_chat_template", action="store_true", default=False, help="Use HF tokenizer chat template"

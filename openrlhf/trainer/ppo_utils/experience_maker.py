@@ -138,10 +138,13 @@ class RemoteExperienceMaker:
             sequences=sequences_list, action_mask=action_mask_list, attention_mask=attention_mask_list
         )
 
-        # VLM: pre-processed multimodal inputs needed by actor and reference models
+        # VLM: pre-processed multimodal inputs needed by actor, reference, reward, and critic models
+        mm_train_inputs_list = (
+            [s.mm_train_inputs for s in samples_list] if any(s.mm_train_inputs for s in samples_list) else None
+        )
         vlm_forward_kwargs = dict(forward_kwargs)
-        if any(s.mm_train_inputs for s in samples_list):
-            vlm_forward_kwargs["mm_train_inputs_list"] = [s.mm_train_inputs for s in samples_list]
+        if mm_train_inputs_list is not None:
+            vlm_forward_kwargs["mm_train_inputs_list"] = mm_train_inputs_list
 
         # ── Dispatch all model forward calls ──
 
@@ -150,12 +153,17 @@ class RemoteExperienceMaker:
         if use_reward_model:
             if self.reward_model_group is None:
                 raise ValueError("reward_model_group is required when rewards are not precomputed")
-            r_refs = self._dispatch_forward(
-                self.reward_model_group,
-                args.train.colocate_all,
+            rm_kwargs = dict(
                 sequences=sequences_list,
                 attention_mask=attention_mask_list,
                 pad_sequence=[True] * len(samples_list),
+            )
+            if mm_train_inputs_list is not None:
+                rm_kwargs["mm_train_inputs_list"] = mm_train_inputs_list
+            r_refs = self._dispatch_forward(
+                self.reward_model_group,
+                args.train.colocate_all,
+                **rm_kwargs,
             )
         else:
             r_refs = None
@@ -167,7 +175,7 @@ class RemoteExperienceMaker:
             **vlm_forward_kwargs,
         )
 
-        # Critic model
+        # Critic model (also receives mm_train_inputs_list for VLM)
         if self.critic_model_group is not None:
             if args.train.colocate_critic_reward and r_refs is not None:
                 ray.get(r_refs)
@@ -176,7 +184,7 @@ class RemoteExperienceMaker:
             value_ref = self._dispatch_forward(
                 self.critic_model_group,
                 args.train.colocate_all or args.train.colocate_critic_reward,
-                **forward_kwargs,
+                **vlm_forward_kwargs,
             )
         else:
             value_ref = dummy_ref

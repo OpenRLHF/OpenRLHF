@@ -138,6 +138,22 @@ class CriticPPOTrainer(ABC):
                 dynamic_batch=self.args.train.dynamic_batch_enable,
             )
 
+        # VLM: merge pre-processed multimodal inputs for critic training forward
+        unwrapped_critic = (
+            self.strategy._unwrap_model(self.critic)
+            if hasattr(self.strategy, "_unwrap_model")
+            else getattr(self.critic, "module", self.critic)
+        )
+        mm_inputs = {}
+        if (
+            hasattr(experience, "mm_train_inputs")
+            and experience.mm_train_inputs
+            and getattr(unwrapped_critic, "is_vlm", False)
+        ):
+            from openrlhf.utils.vlm_utils import merge_mm_train_inputs
+
+            mm_inputs = merge_mm_train_inputs(experience.mm_train_inputs, sequences.device)
+
         # critic loss
         values, output = self.critic(
             sequences,
@@ -146,6 +162,7 @@ class CriticPPOTrainer(ABC):
             return_output=True,
             ring_attn_group=self.strategy.ring_attn_group,
             packed_seq_lens=packed_seq_lens,
+            **mm_inputs,
         )
 
         # loss function
@@ -263,9 +280,20 @@ class CriticModelActor(BaseModelActor):
         action_mask: Optional[Union[int, list[int]]] = None,
         attention_mask: Optional[torch.Tensor] = None,
         packed_seq_lens=None,
+        mm_train_inputs_list=None,
     ) -> torch.Tensor:
         """Generates critic values."""
         device = torch.cuda.current_device()
+        unwrapped_critic = (
+            self.strategy._unwrap_model(self.critic)
+            if hasattr(self.strategy, "_unwrap_model")
+            else getattr(self.critic, "module", self.critic)
+        )
+        mm_inputs = {}
+        if mm_train_inputs_list and getattr(unwrapped_critic, "is_vlm", False):
+            from openrlhf.utils.vlm_utils import merge_mm_train_inputs
+
+            mm_inputs = merge_mm_train_inputs(mm_train_inputs_list, device)
         self.critic.eval()
         with torch.no_grad():
             value = self.critic(
@@ -273,6 +301,7 @@ class CriticModelActor(BaseModelActor):
                 action_mask.to(device),
                 attention_mask.to(device),
                 ring_attn_group=self.strategy.ring_attn_group,
+                **mm_inputs,
             )
         self.critic.train()  # reset model state
         return value.to("cpu")
