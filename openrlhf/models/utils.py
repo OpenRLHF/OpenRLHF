@@ -139,7 +139,7 @@ def compute_reward(
         kl_coef = 0.0
 
     if reward_clip_range:
-        r = r.clamp(min=reward_clip_range[0], max=reward_clip_range[1])
+        r = torch.nan_to_num(r, nan=0.0).clamp(min=reward_clip_range[0], max=reward_clip_range[1])
 
     kl_reward = -kl_coef * kl
     # The following code is equivalent to:
