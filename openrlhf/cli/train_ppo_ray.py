@@ -674,18 +674,6 @@ if __name__ == "__main__":
             args.rollout.n_samples_per_prompt > 1
         ), f"{args.algo.advantage.estimator} requires n_samples_per_prompt > 1"
 
-    # VLM constraints: critic and packing_samples are not supported
-    if args.data.max_images_per_prompt > 0:
-        assert args.critic.model_name_or_path is None, (
-            "VLM training does not support critic model. "
-            "Use --advantage_estimator other than 'gae' (e.g., reinforce_baseline, rloo, group_norm)."
-        )
-        assert not args.ds.packing_samples, (
-            "VLM training does not support --packing_samples. "
-            "Packing collapses the batch dimension, breaking alignment between image tokens and pixel_values. "
-            "VLM models also require model-computed position_ids (e.g., M-RoPE) which is incompatible with packing."
-        )
-
     if args.reward.remote_url:
         args.reward.remote_url = args.reward.remote_url.split(",")
 
@@ -711,6 +699,20 @@ if __name__ == "__main__":
         if args.rollout.max_tokens_per_gpu is None:
             print("[Warning] Set --rollout_max_tokens_per_gpu to --train_max_tokens_per_gpu.")
             args.rollout.max_tokens_per_gpu = args.train.max_tokens_per_gpu
+
+    # VLM constraints: critic and packing_samples are not supported.
+    # Checked after --ds.ring_attn_size / --train.dynamic_batch_enable, which turn packing on.
+    if args.data.max_images_per_prompt > 0:
+        assert args.critic.model_name_or_path is None, (
+            "VLM training does not support critic model. "
+            "Use --advantage_estimator other than 'gae' (e.g., reinforce_baseline, rloo, group_norm)."
+        )
+        assert not args.ds.packing_samples, (
+            "VLM training does not support --packing_samples "
+            "(also enabled by --train.dynamic_batch_enable and --ds.ring_attn_size > 1). "
+            "Packing collapses the batch dimension, breaking alignment between image tokens and pixel_values. "
+            "VLM models also require model-computed position_ids (e.g., M-RoPE) which is incompatible with packing."
+        )
 
     if args.ds.packing_samples:
         if "flash_attention" not in args.ds.attn_implementation:
