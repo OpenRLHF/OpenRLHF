@@ -341,17 +341,27 @@ class RemoteExperienceMaker:
         if args.algo.advantage.estimator in ["gae", "reinforce", "reinforce_baseline"]:
             all_advantages = torch.cat([exp.advantages.flatten() for exp in experiences], dim=0).float()
             all_action_masks = torch.cat([exp.action_mask.flatten() for exp in experiences], dim=0)
-            num_actions = all_action_masks.sum()
+            valid_mask = all_action_masks.bool() & torch.isfinite(all_advantages)
+            num_actions = valid_mask.sum()
+            if num_actions == 0:
+                for exp in experiences:
+                    exp.advantages = torch.zeros_like(exp.advantages)
+                return experiences
 
-            mean = (all_advantages * all_action_masks).sum() / num_actions
+            safe_adv = torch.where(valid_mask, all_advantages, torch.zeros_like(all_advantages))
+            mean = safe_adv.sum() / num_actions
             if not args.algo.advantage.no_std_norm:
-                var = ((all_advantages - mean).pow(2) * all_action_masks).sum() / num_actions
+                var = torch.where(valid_mask, (safe_adv - mean).pow(2), torch.zeros_like(safe_adv)).sum() / num_actions
                 rstd = var.clamp(min=1e-8).rsqrt()
             else:
                 rstd = 1
 
             for exp in experiences:
-                exp.advantages = (exp.advantages - mean) * rstd
+                exp.advantages = torch.where(
+                    torch.isfinite(exp.advantages),
+                    (exp.advantages - mean) * rstd,
+                    torch.zeros_like(exp.advantages),
+                )
 
         return experiences
 
