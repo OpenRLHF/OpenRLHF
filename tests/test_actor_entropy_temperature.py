@@ -94,3 +94,48 @@ def test_entropy_matches_temperature_scaled_policy(temperature):
     assert torch.allclose(action_log_probs, expected_log_probs, atol=1e-5)
     # The entropy bonus must describe the same policy the log probs (and the sampler) use.
     assert torch.allclose(output.entropy, expected_entropy, atol=1e-5)
+
+
+@pytest.mark.parametrize(
+    "batch_size, mask_row, expected_rows",
+    [(1, [1, 0, 0.5], [3]), (1, [0, 0, 0], [3]), (1, [], []), (2, [1, 0, 1], [12])],
+)
+def test_unpacked_action_logprobs_keep_suffix_alignment_and_gradients(
+    monkeypatch, batch_size, mask_row, expected_rows
+):
+    actor = Actor(_TableLM(), temperature=0.7)
+    actor.packing_samples = False
+    sequences = torch.tensor([[0, 2, 3, 5, 7, 9]]).repeat(batch_size, 1)
+    action_mask = torch.tensor([mask_row], dtype=torch.float32).repeat(batch_size, 1)
+    actor_module = sys.modules[Actor.__module__]
+    original = actor_module.log_probs_from_logits
+    rows = []
+
+    def count_rows(logits, labels):
+        rows.append(labels.numel())
+        return original(logits, labels)
+
+    monkeypatch.setattr(actor_module, "log_probs_from_logits", count_rows)
+    actual, output = actor(
+        sequences, action_mask, attention_mask=sequences.ne(0), return_output=True, return_logprobs=True
+    )
+
+    full_logprobs = output.logits[:, :-1].log_softmax(dim=-1).gather(-1, sequences[:, 1:].unsqueeze(-1)).squeeze(-1)
+    start = full_logprobs.shape[1] - action_mask.shape[1]
+    expected = full_logprobs[:, start:] * action_mask
+    torch.testing.assert_close(actual, expected)
+    actual_grad = torch.autograd.grad(actual.sum(), actor.model.table, retain_graph=True)[0]
+    expected_grad = torch.autograd.grad(expected.sum(), actor.model.table)[0]
+    torch.testing.assert_close(actual_grad, expected_grad)
+    assert rows == expected_rows
+
+
+def test_unpacked_full_logprobs_include_prompt_positions():
+    actor = Actor(_TableLM())
+    actor.packing_samples = False
+    sequences = torch.tensor([[0, 2, 3, 5, 7, 9]])
+
+    actual, output = actor(sequences, attention_mask=sequences.ne(0), return_output=True, return_logprobs=True)
+
+    expected = output.logits[:, :-1].log_softmax(dim=-1).gather(-1, sequences[:, 1:].unsqueeze(-1)).squeeze(-1)
+    torch.testing.assert_close(actual, expected)

@@ -286,6 +286,18 @@ class Actor(nn.Module):
                 )
             return output
 
+        if return_action_log_probs and not self.packing_samples and action_mask.size(1) < seqlen:
+            start = seqlen - 1 - action_mask.size(1)
+            action_logits = output["logits"][:, start:-1]
+            # The log-prob helper flattens logits. Keep the full path when this would copy the slice.
+            if action_logits.is_contiguous():
+                if action_mask.size(1) == 0:
+                    action_log_probs = action_logits.sum(dim=-1)
+                else:
+                    action_log_probs = log_probs_from_logits(action_logits, rolled_sequences[:, start:-1])
+                action_log_probs = action_log_probs * action_mask.float()
+                return (action_log_probs, output) if return_output else action_log_probs
+
         log_probs = log_probs_from_logits(output["logits"], rolled_sequences)
 
         if self.packing_samples:
