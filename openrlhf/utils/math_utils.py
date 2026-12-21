@@ -264,6 +264,11 @@ def are_equal_under_sympy(ground_truth_normalized: str, given_normalized: str, t
     are_equal = False
     try:
         expr = f"({ground_truth_normalized})-({given_normalized})"
+        # parse_expr evaluates expressions. Reject non-ASCII lookalike
+        # identifiers and attribute/string/subscript syntax; the letter-count
+        # guard misses Unicode identifiers that normalize into Python names.
+        if not expr.isascii() or re.search(r"[\[\]'\"_]|\.(?!\d)", expr):
+            return False
         if should_allow_eval(expr):
             sympy_diff = _sympy_parse(expr)
 
