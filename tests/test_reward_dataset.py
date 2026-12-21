@@ -20,6 +20,8 @@ class _Tokenizer:
             "rejected": 4,
             self.eos_token: self.eos_token_id,
         }
+        if isinstance(text, list):
+            return {"input_ids": [[token_ids[token] for token in item.split()[:max_length]] for item in text]}
         input_ids = torch.tensor([[token_ids[token] for token in text.split()[:max_length]]])
         return {"input_ids": input_ids, "attention_mask": torch.ones_like(input_ids)}
 
