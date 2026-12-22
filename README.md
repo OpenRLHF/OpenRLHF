@@ -275,7 +275,7 @@ OpenRLHF provides a complete RLHF pipeline with agent-based flexibility:
 - ProRL-style truncation penalty (`--reward.stop_properly_penalty_coef`) — for samples with `finish_reason='length'`: `coef ∈ [0, 1]` multiplicatively scales the reward; `coef < 0` sets the reward to that fixed value (e.g. `-0.5`)
 
 **Production Features**
-- Wandb (`--logger.wandb.key`) and TensorBoard (`--logger.tensorboard_dir`) logging
+- Wandb (`--logger.wandb.key`), TensorBoard (`--logger.tensorboard_dir`) and SwanLab (`--logger.swanlab.enable`) logging
 - Checkpoint recovery (`--ckpt.load_enable`, `--ckpt.save_steps`)
 - Best-checkpoint saving on eval metrics (`--ckpt.best_metric_key`)
 - Evaluation datasets (`--eval.dataset`, `--eval.temperature`, `--eval.n_samples_per_prompt`) — supported in async training
