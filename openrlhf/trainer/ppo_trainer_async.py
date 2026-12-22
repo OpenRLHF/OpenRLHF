@@ -216,6 +216,8 @@ class TrainingActor(BasePPOTrainer):
                     self.wandb_logger.log_eval(eval_step, eval_metrics)
                 if self.tensorboard_logger:
                     self.tensorboard_logger.log_eval(eval_step, eval_metrics)
+                if self.swanlab_logger:
+                    self.swanlab_logger.log_eval(eval_step, eval_metrics)
                 # Save best checkpoint if this eval metric is the best so far
                 client_states = dict(self._latest_client_states)
                 client_states["global_step"] = global_step
@@ -251,6 +253,8 @@ class TrainingActor(BasePPOTrainer):
             self.wandb_logger.close()
         if self.tensorboard_logger:
             self.tensorboard_logger.close()
+        if self.swanlab_logger:
+            self.swanlab_logger.close()
 
     def broadcast_to_vllm(self):
         # Lock prevents weight broadcast from overlapping with eval generation.
