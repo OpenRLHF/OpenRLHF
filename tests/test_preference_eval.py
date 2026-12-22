@@ -46,6 +46,7 @@ def test_preference_eval_weights_each_pair_equally(trainer_name, batch_size, met
         loss_fn=namespace[loss_class]() if trainer_name == "rm" else namespace[loss_class](beta=1.0),
         _wandb=SimpleNamespace(log=logged.append),
         _tensorboard=None,
+        _swanlab=None,
     )
 
     def forward(current_model, chosen_ids, chosen_mask, rejected_ids, rejected_mask, *args):
