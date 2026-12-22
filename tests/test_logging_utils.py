@@ -12,12 +12,16 @@ class _FakeText:
 
 def _load_logging_utils(monkeypatch):
     calls = []
+    runs = []
 
     def login(**kwargs):
         calls.append(("login", kwargs))
 
     def init(**kwargs):
         calls.append(("init", kwargs))
+        run = SimpleNamespace(config={})
+        runs.append(run)
+        return run
 
     def log(data, step=None):
         calls.append(("log", data, step))
@@ -41,7 +45,7 @@ def _load_logging_utils(monkeypatch):
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module, calls
+    return module, calls, runs
 
 
 def _args(**overrides):
@@ -60,7 +64,7 @@ def _args(**overrides):
 
 
 def test_init_forwards_only_configured_values(monkeypatch):
-    module, calls = _load_logging_utils(monkeypatch)
+    module, calls, runs = _load_logging_utils(monkeypatch)
     args = _args(key="secret", project="demo", workspace="ws", group="g", run_name="run", tags=["a"], mode="local")
 
     module.SwanlabLogger(args)
@@ -78,20 +82,22 @@ def test_init_forwards_only_configured_values(monkeypatch):
             "config": args.__dict__,
         },
     )
+    assert runs[0].config["FRAMEWORK"] == "openrlhf"
 
 
 def test_init_skips_login_without_key(monkeypatch):
-    module, calls = _load_logging_utils(monkeypatch)
+    module, calls, runs = _load_logging_utils(monkeypatch)
 
     module.SwanlabLogger(_args())
 
     assert [c[0] for c in calls] == ["init"]
     assert calls[0][1]["name"] is None
     assert calls[0][1]["mode"] is None
+    assert runs[0].config["FRAMEWORK"] == "openrlhf"
 
 
 def test_log_train_prefixes_metrics_and_logs_generated_samples(monkeypatch):
-    module, calls = _load_logging_utils(monkeypatch)
+    module, calls, _ = _load_logging_utils(monkeypatch)
     logger = module.SwanlabLogger(_args())
     calls.clear()
 
@@ -113,7 +119,7 @@ def test_log_train_prefixes_metrics_and_logs_generated_samples(monkeypatch):
 
 
 def test_log_eval_prefixes_metrics_and_filters_none(monkeypatch):
-    module, calls = _load_logging_utils(monkeypatch)
+    module, calls, _ = _load_logging_utils(monkeypatch)
     logger = module.SwanlabLogger(_args())
     calls.clear()
 
@@ -125,7 +131,7 @@ def test_log_eval_prefixes_metrics_and_filters_none(monkeypatch):
 
 
 def test_close_finishes_run(monkeypatch):
-    module, calls = _load_logging_utils(monkeypatch)
+    module, calls, _ = _load_logging_utils(monkeypatch)
     logger = module.SwanlabLogger(_args())
     calls.clear()
 

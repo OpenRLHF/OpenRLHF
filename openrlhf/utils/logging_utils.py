@@ -147,7 +147,7 @@ class SwanlabLogger:
         config = args.logger.swanlab
         if config.key:
             swanlab.login(api_key=config.key)
-        swanlab.init(
+        run = swanlab.init(
             project=config.project,
             workspace=config.workspace,
             group=config.group,
@@ -156,6 +156,7 @@ class SwanlabLogger:
             mode=config.mode,
             config=args.__dict__,
         )
+        run.config["FRAMEWORK"] = "openrlhf"
         self.handle = swanlab
 
     def log_train(self, global_step: int, logs_dict: Dict[str, Any]) -> None:
