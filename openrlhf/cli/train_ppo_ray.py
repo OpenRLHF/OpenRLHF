@@ -612,6 +612,21 @@ if __name__ == "__main__":
         default="ppo_%s" % datetime.now().strftime("%m%dT%H:%M"),
     )
 
+    # SwanLab parameters
+    parser.add_argument("--logger.swanlab.enable", action="store_true", default=False)
+    parser.add_argument("--logger.swanlab.key", type=str, default=None)
+    parser.add_argument("--logger.swanlab.project", type=str, default=None)
+    parser.add_argument("--logger.swanlab.workspace", type=str, default=None)
+    parser.add_argument("--logger.swanlab.group", type=str, default=None)
+    parser.add_argument("--logger.swanlab.run_name", type=str, default=None)
+    parser.add_argument("--logger.swanlab.tags", nargs="*", default=None)
+    parser.add_argument(
+        "--logger.swanlab.mode",
+        type=str,
+        choices=["online", "local", "offline", "disabled"],
+        default=None,
+    )
+
     # Dynamic filtering
     parser.add_argument(
         "--algo.dynamic_filtering_enable", action="store_true", default=False, help="Enable dynamic filtering"
