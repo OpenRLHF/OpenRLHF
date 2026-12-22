@@ -309,6 +309,21 @@ if __name__ == "__main__":
         default="rm_%s" % datetime.now().strftime("%m%dT%H:%M"),
     )
 
+    # SwanLab parameters
+    parser.add_argument("--logger.swanlab.enable", action="store_true", default=False)
+    parser.add_argument("--logger.swanlab.key", type=str, default=None)
+    parser.add_argument("--logger.swanlab.project", type=str, default=None)
+    parser.add_argument("--logger.swanlab.workspace", type=str, default=None)
+    parser.add_argument("--logger.swanlab.group", type=str, default=None)
+    parser.add_argument("--logger.swanlab.run_name", type=str, default=None)
+    parser.add_argument("--logger.swanlab.tags", nargs="*", default=None)
+    parser.add_argument(
+        "--logger.swanlab.mode",
+        type=str,
+        choices=["online", "local", "offline", "disabled"],
+        default=None,
+    )
+
     # TensorBoard parameters
     parser.add_argument("--logger.tensorboard_dir", type=str, default=None, help="TensorBoard logging path")
 
