@@ -79,9 +79,22 @@ def test_init_forwards_only_configured_values(monkeypatch):
             "name": "run",
             "tags": ["a"],
             "mode": "local",
-            "config": args.__dict__,
+            "config": {
+                "logger": {
+                    "swanlab": {
+                        "enable": True,
+                        "project": "demo",
+                        "workspace": "ws",
+                        "group": "g",
+                        "run_name": "run",
+                        "tags": ["a"],
+                        "mode": "local",
+                    }
+                }
+            },
         },
     )
+    assert "secret" not in str(calls[1])
     assert runs[0].config["FRAMEWORK"] == "openrlhf"
 
 

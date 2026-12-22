@@ -5,6 +5,7 @@
 import logging
 import os
 import sys
+from types import SimpleNamespace
 from typing import Any, Dict
 
 _FORMAT = "%(levelname)s %(asctime)s %(filename)s:%(lineno)d] %(message)s"
@@ -138,6 +139,15 @@ class TensorboardLogger:
         self.writer.close()
 
 
+def _to_plain(value):
+    """SwanLab stringifies nested SimpleNamespace values, so hand it plain dicts."""
+    if isinstance(value, SimpleNamespace):
+        return {k: _to_plain(v) for k, v in vars(value).items()}
+    if isinstance(value, dict):
+        return {k: _to_plain(v) for k, v in value.items()}
+    return value
+
+
 class SwanlabLogger:
     """Handle SwanLab setup and training-time logging."""
 
@@ -147,6 +157,9 @@ class SwanlabLogger:
         config = args.logger.swanlab
         if config.key:
             swanlab.login(api_key=config.key)
+        plain = _to_plain(args.__dict__)
+        # Never upload the API key as part of the run config
+        plain["logger"]["swanlab"].pop("key", None)
         run = swanlab.init(
             project=config.project,
             workspace=config.workspace,
@@ -154,7 +167,7 @@ class SwanlabLogger:
             name=config.run_name,
             tags=config.tags,
             mode=config.mode,
-            config=args.__dict__,
+            config=plain,
         )
         run.config["FRAMEWORK"] = "openrlhf"
         self.handle = swanlab
