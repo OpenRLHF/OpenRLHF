@@ -5,6 +5,7 @@
 import logging
 import os
 import sys
+from types import SimpleNamespace
 from typing import Any, Dict
 
 _FORMAT = "%(levelname)s %(asctime)s %(filename)s:%(lineno)d] %(message)s"
@@ -136,3 +137,61 @@ class TensorboardLogger:
 
     def close(self) -> None:
         self.writer.close()
+
+
+def _to_plain(value):
+    """SwanLab stringifies nested SimpleNamespace values, so hand it plain dicts."""
+    if isinstance(value, SimpleNamespace):
+        return {k: _to_plain(v) for k, v in vars(value).items()}
+    if isinstance(value, dict):
+        return {k: _to_plain(v) for k, v in value.items()}
+    return value
+
+
+class SwanlabLogger:
+    """Handle SwanLab setup and training-time logging."""
+
+    def __init__(self, args) -> None:
+        import swanlab
+
+        config = args.logger.swanlab
+        if config.key:
+            swanlab.login(api_key=config.key)
+        plain = _to_plain(args.__dict__)
+        # Never upload the API key as part of the run config
+        plain["logger"]["swanlab"].pop("key", None)
+        kwargs = {
+            "project": config.project,
+            "workspace": config.workspace,
+            "group": config.group,
+            "name": config.run_name,
+            "tags": config.tags,
+            "mode": config.mode,
+        }
+        # Forward only explicitly set arguments, so SwanLab's own defaults apply
+        kwargs = {k: v for k, v in kwargs.items() if v is not None}
+        run = swanlab.init(**kwargs, config=plain)
+        run.config["FRAMEWORK"] = "openrlhf"
+        self.handle = swanlab
+
+    def log_train(self, global_step: int, logs_dict: Dict[str, Any]) -> None:
+        logs_dict = dict(logs_dict)
+        generated_samples = logs_dict.pop("generated_samples", None)
+
+        metrics = {k: v for k, v in logs_dict.items() if v is not None}
+        logs = {"train/%s" % k: v for k, v in {**metrics, "global_step": global_step}.items()}
+        if generated_samples:
+            text, reward = generated_samples
+            logs["train/generated_samples"] = self.handle.Text(
+                f"Sample:\n{text}\n\nReward: {reward:.4f}",
+                caption=f"reward={reward:.4f}",
+            )
+        self.handle.log(logs, step=global_step)
+
+    def log_eval(self, global_step: int, logs_dict: Dict[str, Any]) -> None:
+        metrics = {k: v for k, v in logs_dict.items() if v is not None}
+        logs = {"eval/%s" % k: v for k, v in {**metrics, "global_step": global_step}.items()}
+        self.handle.log(logs, step=global_step)
+
+    def close(self) -> None:
+        self.handle.finish()

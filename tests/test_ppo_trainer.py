@@ -93,7 +93,7 @@ def _trainer(module, result):
     }
     trainer.restore_best_checkpoint_state = lambda _: None
     trainer.save_logs_and_checkpoints = lambda *_: None
-    trainer.wandb_logger = trainer.tensorboard_logger = None
+    trainer.wandb_logger = trainer.tensorboard_logger = trainer.swanlab_logger = None
     return trainer
 
 
@@ -124,7 +124,7 @@ def _checkpoint_trainer(module):
     trainer.actor_model_group = MagicMock()
     trainer.actor_model_group.async_run_method.return_value = []
     trainer.critic_model_group = None
-    trainer.wandb_logger = trainer.tensorboard_logger = None
+    trainer.wandb_logger = trainer.tensorboard_logger = trainer.swanlab_logger = None
     trainer.best_eval_metric_key = ""
     trainer.best_eval_metric_value = float("-inf")
     trainer._latest_eval_metric_value = None

@@ -17,7 +17,7 @@ from openrlhf.trainer.ppo_utils.samples_generator import SamplesGenerator
 from openrlhf.trainer.ray.launcher import RayActorGroup
 from openrlhf.trainer.ray.vllm_engine import batch_vllm_engine_call
 from openrlhf.utils.deepspeed import DeepspeedStrategy
-from openrlhf.utils.logging_utils import TensorboardLogger, WandbLogger, init_logger
+from openrlhf.utils.logging_utils import SwanlabLogger, TensorboardLogger, WandbLogger, init_logger
 from openrlhf.utils.utils import get_tokenizer
 
 logger = init_logger(__name__)
@@ -188,6 +188,7 @@ class BasePPOTrainer(ABC):
         # Tracking backends
         self.wandb_logger = WandbLogger(self.args) if self.args.logger.wandb.key else None
         self.tensorboard_logger = TensorboardLogger(self.args) if self.args.logger.tensorboard_dir else None
+        self.swanlab_logger = SwanlabLogger(self.args) if self.args.logger.swanlab.enable else None
 
         # Best eval metric tracking
         self.best_eval_metric_value = float("-inf")
@@ -388,6 +389,8 @@ class BasePPOTrainer(ABC):
                 self.wandb_logger.log_train(global_step, logs_dict)
             if self.tensorboard_logger:
                 self.tensorboard_logger.log_train(global_step, logs_dict)
+            if self.swanlab_logger:
+                self.swanlab_logger.log_train(global_step, logs_dict)
 
         # save ckpt
         client_states = client_states or {}
@@ -577,6 +580,8 @@ class PPOTrainer(BasePPOTrainer):
             self.wandb_logger.close()
         if self.tensorboard_logger:
             self.tensorboard_logger.close()
+        if self.swanlab_logger:
+            self.swanlab_logger.close()
 
     @torch.no_grad()
     def evaluate(self, global_step, **generate_kwargs):
@@ -591,6 +596,8 @@ class PPOTrainer(BasePPOTrainer):
             self.wandb_logger.log_eval(global_step, logs)
         if self.tensorboard_logger:
             self.tensorboard_logger.log_eval(global_step, logs)
+        if self.swanlab_logger:
+            self.swanlab_logger.log_eval(global_step, logs)
 
         end_time = time.time()
         duration = end_time - start_time

@@ -274,7 +274,7 @@ OpenRLHF 提供完整的 RLHF 流程，具有基于 Agent 的灵活性：
 - ProRL 风格截断惩罚（`--reward.stop_properly_penalty_coef`）——对 `finish_reason='length'` 的样本：`coef ∈ [0, 1]` 表示乘法缩放奖励；`coef < 0` 表示将奖励直接覆盖为该固定值（例如 `-0.5`）
 
 **生产特性**
-- Wandb（`--logger.wandb.key`）和 TensorBoard（`--logger.tensorboard_dir`）日志
+- Wandb（`--logger.wandb.key`）、TensorBoard（`--logger.tensorboard_dir`）和 SwanLab（`--logger.swanlab.enable`）日志
 - 检查点恢复（`--ckpt.load_enable`、`--ckpt.save_steps`）
 - 基于评估指标保存最佳检查点（`--ckpt.best_metric_key`）
 - 评估数据集（`--eval.dataset`、`--eval.temperature`、`--eval.n_samples_per_prompt`）——支持异步训练中的评估

@@ -125,7 +125,7 @@ def _make_trainer(module, lengths, gas, epochs=2, aux_coef=0.0, shuffle=False, m
     trainer.train_dataloader = loader
     trainer.loss_fn = module.SFTLoss()
     trainer.aux_loss = aux_coef > 0
-    trainer._wandb = trainer._tensorboard = None
+    trainer._wandb = trainer._tensorboard = trainer._swanlab = None
     trainer.args = SimpleNamespace(
         train=SimpleNamespace(batch_size=gas * micro_batch_size),
         model=SimpleNamespace(aux_loss_coef=aux_coef),
