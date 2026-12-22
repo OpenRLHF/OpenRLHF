@@ -363,3 +363,28 @@ def test_reinforce_processing_preserves_masked_kl_and_policy_gradient(maker_modu
 
     torch.testing.assert_close(result.returns * result.action_mask, torch.tensor([[0.3, 0.0, 0.8]]))
     torch.testing.assert_close(log_probs.grad, torch.tensor([[0.125, 0.0, -0.125]]))
+
+
+def test_compute_reward_skips_scatter_on_empty_action_mask_rows(monkeypatch):
+    """compute_reward must not scatter terminal reward onto the last position when action_mask is all zeros."""
+    import importlib.util
+    import sys
+    from pathlib import Path
+    from unittest.mock import MagicMock
+
+    import torch
+
+    monkeypatch.setitem(sys.modules, "deepspeed", MagicMock())
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "_openrlhf_models_utils_reward_test", root / "openrlhf" / "models" / "utils.py"
+    )
+    utils_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(utils_mod)
+
+    r = torch.tensor([1.0, 2.0])
+    kl = torch.zeros((2, 3))
+    action_mask = torch.tensor([[0, 1, 0], [0, 0, 0]], dtype=torch.bool)
+
+    reward = utils_mod.compute_reward(r, kl_coef=0.0, kl=kl, action_mask=action_mask)
+    assert torch.equal(reward, torch.tensor([[0.0, 1.0, 0.0], [0.0, 0.0, 0.0]]))
