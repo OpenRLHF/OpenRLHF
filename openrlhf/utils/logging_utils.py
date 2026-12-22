@@ -136,3 +136,46 @@ class TensorboardLogger:
 
     def close(self) -> None:
         self.writer.close()
+
+
+class SwanlabLogger:
+    """Handle SwanLab setup and training-time logging."""
+
+    def __init__(self, args) -> None:
+        import swanlab
+
+        config = args.logger.swanlab
+        if config.key:
+            swanlab.login(api_key=config.key)
+        swanlab.init(
+            project=config.project,
+            workspace=config.workspace,
+            group=config.group,
+            name=config.run_name,
+            tags=config.tags,
+            mode=config.mode,
+            config=args.__dict__,
+        )
+        self.handle = swanlab
+
+    def log_train(self, global_step: int, logs_dict: Dict[str, Any]) -> None:
+        logs_dict = dict(logs_dict)
+        generated_samples = logs_dict.pop("generated_samples", None)
+
+        metrics = {k: v for k, v in logs_dict.items() if v is not None}
+        logs = {"train/%s" % k: v for k, v in {**metrics, "global_step": global_step}.items()}
+        if generated_samples:
+            text, reward = generated_samples
+            logs["train/generated_samples"] = self.handle.Text(
+                f"Sample:\n{text}\n\nReward: {reward:.4f}",
+                caption=f"reward={reward:.4f}",
+            )
+        self.handle.log(logs, step=global_step)
+
+    def log_eval(self, global_step: int, logs_dict: Dict[str, Any]) -> None:
+        metrics = {k: v for k, v in logs_dict.items() if v is not None}
+        logs = {"eval/%s" % k: v for k, v in {**metrics, "global_step": global_step}.items()}
+        self.handle.log(logs, step=global_step)
+
+    def close(self) -> None:
+        self.handle.finish()
