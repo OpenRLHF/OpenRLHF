@@ -7,6 +7,7 @@ from tqdm import tqdm
 
 from openrlhf.models import SFTLoss
 from openrlhf.utils.distributed_sampler import DistributedSampler
+from openrlhf.utils.logging_utils import SwanlabLogger
 from openrlhf.utils.loss_utils import iter_grad_accum_global_norm
 
 
@@ -100,6 +101,11 @@ class SFTTrainer(ABC):
             os.makedirs(self.strategy.args.logger.tensorboard_dir, exist_ok=True)
             log_dir = os.path.join(self.strategy.args.logger.tensorboard_dir, strategy.args.logger.wandb.run_name)
             self._tensorboard = SummaryWriter(log_dir=log_dir)
+
+        # SwanLab logger, independent from the wandb/TensorBoard backends
+        self._swanlab = None
+        if self.strategy.args.logger.swanlab.enable and self.strategy.is_rank_0():
+            self._swanlab = SwanlabLogger(self.args)
 
     def fit(self, args, consumed_samples=0, num_update_steps_per_epoch=None):
         accumulated_gradient = self.strategy.accumulated_gradient
@@ -218,6 +224,8 @@ class SFTTrainer(ABC):
             self._wandb.finish()
         if self._tensorboard is not None and self.strategy.is_rank_0():
             self._tensorboard.close()
+        if self._swanlab is not None:
+            self._swanlab.close()
 
     # logs/checkpoints/evaluation
     def save_logs_and_checkpoints(self, args, global_step, step_bar, logs_dict=None, client_states=None):
@@ -232,6 +240,9 @@ class SFTTrainer(ABC):
             elif self._tensorboard is not None and self.strategy.is_rank_0():
                 for k, v in logs_dict.items():
                     self._tensorboard.add_scalar(f"train/{k}", v, global_step)
+            # SwanLab
+            if self._swanlab is not None:
+                self._swanlab.log_train(global_step, logs_dict)
 
         # eval
         if global_step % args.eval.steps == 0:
@@ -284,6 +295,9 @@ class SFTTrainer(ABC):
                 step_bar.set_postfix(logs)
 
             if self.strategy.is_rank_0():
+                # SwanLab first: the wandb branch below rewrites `logs` with the eval/ prefix
+                if self._swanlab is not None:
+                    self._swanlab.log_eval(steps, logs)
                 if self._wandb is not None:
                     logs = {"eval/%s" % k: v for k, v in {**logs, "global_step": steps}.items()}
                     self._wandb.log(logs)
