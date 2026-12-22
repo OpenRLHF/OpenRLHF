@@ -104,8 +104,8 @@ def test_init_skips_login_without_key(monkeypatch):
     module.SwanlabLogger(_args())
 
     assert [c[0] for c in calls] == ["init"]
-    assert calls[0][1]["name"] is None
-    assert calls[0][1]["mode"] is None
+    assert "name" not in calls[0][1]
+    assert "mode" not in calls[0][1]
     assert runs[0].config["FRAMEWORK"] == "openrlhf"
 
 

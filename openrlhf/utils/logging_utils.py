@@ -160,15 +160,17 @@ class SwanlabLogger:
         plain = _to_plain(args.__dict__)
         # Never upload the API key as part of the run config
         plain["logger"]["swanlab"].pop("key", None)
-        run = swanlab.init(
-            project=config.project,
-            workspace=config.workspace,
-            group=config.group,
-            name=config.run_name,
-            tags=config.tags,
-            mode=config.mode,
-            config=plain,
-        )
+        kwargs = {
+            "project": config.project,
+            "workspace": config.workspace,
+            "group": config.group,
+            "name": config.run_name,
+            "tags": config.tags,
+            "mode": config.mode,
+        }
+        # Forward only explicitly set arguments, so SwanLab's own defaults apply
+        kwargs = {k: v for k, v in kwargs.items() if v is not None}
+        run = swanlab.init(**kwargs, config=plain)
         run.config["FRAMEWORK"] = "openrlhf"
         self.handle = swanlab
 
