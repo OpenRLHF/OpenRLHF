@@ -120,7 +120,10 @@ class SamplesGenerator:
                 batch_vllm_engine_call(self.vllm_engines, "sleep")
 
             if self.args.algo.dynamic_filtering_enable and prompts_consumed:
-                filter_pass_rate = len(experiences) / prompts_consumed * 100
+                samples_per_prompt = generate_kwargs.get(
+                    "n_samples_per_prompt", self.args.rollout.n_samples_per_prompt
+                )
+                filter_pass_rate = 100 * len(experiences) / (prompts_consumed * samples_per_prompt)
 
             self._sample_buffer.extend(experiences)
 

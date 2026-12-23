@@ -107,10 +107,18 @@ def samples_generator_module(monkeypatch):
     return module, fake_ray
 
 
-def test_dynamic_filtering_preserves_terminal_accepted_rollouts(samples_generator_module):
+@pytest.mark.parametrize(("configured_samples", "overrides"), [(2, {}), (8, {"n_samples_per_prompt": 2})])
+def test_dynamic_filtering_preserves_terminal_accepted_rollouts(
+    samples_generator_module, configured_samples, overrides
+):
     module, fake_ray = samples_generator_module
-    generator = module.SamplesGenerator.__new__(module.SamplesGenerator)
-    generator.args = SimpleNamespace(algo=SimpleNamespace(dynamic_filtering_range=(0.0, 1.0)))
+    args = SimpleNamespace(
+        rollout=SimpleNamespace(batch_size=3, n_samples_per_prompt=configured_samples),
+        algo=SimpleNamespace(dynamic_filtering_enable=True, dynamic_filtering_range=(0.0, 1.0)),
+        vllm=SimpleNamespace(enable_sleep=False),
+    )
+    dataloader = [(None, [f"prompt-{index}"], [None], [None]) for index in range(3)]
+    generator = module.SamplesGenerator(SimpleNamespace(args=args), dataloader, None, None, [])
 
     def group(prefix, scores):
         return [
@@ -122,10 +130,7 @@ def test_dynamic_filtering_preserves_terminal_accepted_rollouts(samples_generato
     generator._dispatch_prompts_to_vllm = lambda *_args, **_kwargs: refs
     generator._process_response_into_experience = lambda response, **_kwargs: response
 
-    dataloader = iter((None, [f"prompt-{index}"], [None], [None]) for index in range(3))
-    experiences, prompts_consumed, exhausted = generator._generate_vllm(
-        dataloader, num_prompts=3, dynamic_filtering=True
-    )
+    experiences, pass_rate, prompts_consumed, exhausted = generator.generate_samples(**overrides)
 
     assert [experience.name for experience in experiences] == [
         "accepted-0",
@@ -134,5 +139,6 @@ def test_dynamic_filtering_preserves_terminal_accepted_rollouts(samples_generato
         "pending-1",
     ]
     assert prompts_consumed == 3
+    assert pass_rate == pytest.approx(100 * 2 / 3)
     assert exhausted is True
     assert fake_ray.cancelled == []
