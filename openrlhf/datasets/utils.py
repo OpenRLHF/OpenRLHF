@@ -29,7 +29,13 @@ def blending_datasets(
     datasets = datasets.split(",")
     if probabilities is not None:
         probabilities = list(map(float, probabilities.split(",")))
-        assert len(probabilities) == len(datasets)
+        if len(probabilities) != len(datasets):
+            raise ValueError(f"Expected {len(datasets)} sampling probabilities, got {len(probabilities)}.")
+        if stopping_strategy in ("all_exhausted", "all_exhausted_without_replacement") and 0 in probabilities:
+            raise ValueError(
+                f"{stopping_strategy} cannot exhaust datasets with zero sampling probabilities. "
+                "Remove those datasets or give them positive probabilities."
+            )
 
     data_list = []
     for i, dataset in enumerate(datasets):

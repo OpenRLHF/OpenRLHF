@@ -62,3 +62,23 @@ def test_missing_named_split_reports_available_splits(tmp_path, dataset_utils):
 
     with pytest.raises(ValueError, match=r"does not contain split 'test'. Available splits: train, validation"):
         dataset_utils.blending_datasets(str(path), strategy=strategy, dataset_split="test")
+
+
+@pytest.mark.parametrize("probs", ["1", "1,0", "0,1"])
+def test_invalid_blend_fails_before_loading(monkeypatch, dataset_utils, probs):
+    # Never let a regression start unbounded sampling.
+    monkeypatch.setattr(dataset_utils, "load_dataset", lambda *a, **kw: pytest.fail("unexpected dataset load"))
+    strategy = SimpleNamespace(print=lambda *args: None)
+    with pytest.raises(ValueError, match="probabilities"):
+        dataset_utils.blending_datasets("a.jsonl,b.jsonl", probs, strategy)
+
+
+def test_first_exhausted_allows_zero_probability(tmp_path, dataset_utils):
+    paths = [tmp_path / "a.jsonl", tmp_path / "b.jsonl"]
+    for i, path in enumerate(paths):
+        path.write_text(f'{{"id": {i}}}\n')
+    strategy = SimpleNamespace(print=lambda *args: None, is_rank_0=lambda: False)
+    result = dataset_utils.blending_datasets(
+        f"{paths[0]},{paths[1]}", "1,0", strategy, stopping_strategy="first_exhausted"
+    )
+    assert result.to_dict() == {"id": [0]}
