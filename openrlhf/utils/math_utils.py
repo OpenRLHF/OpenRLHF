@@ -72,6 +72,10 @@ def _strip_string(string: str) -> str:
         if "\\text{ " in expr:
             splits = expr.split("\\text{ ")
             assert len(splits) == 2
+            # In `6 \text{ or } -12` the text joins two answers, not a unit. Dropping it
+            # would grade `6` (or the hedge `6 \text{ or } 7`) correct.
+            if re.match(r"\s*(or|and)\s*\}", splits[1]):
+                return expr
             return splits[0]
         return expr
 
