@@ -212,6 +212,8 @@ class SFTDataset(Dataset):
             response_ranges = self.response_ranges[idx]
             for start_idx, end_idx in response_ranges:
                 loss_mask[0, start_idx - 1 : end_idx] = 1
+            # The last range can reach the terminal logit when the text is truncated or its trailing "\n" is stripped.
+            loss_mask[:, -1:] = 0
         return loss_mask
 
     def collate_fn(self, item_list):

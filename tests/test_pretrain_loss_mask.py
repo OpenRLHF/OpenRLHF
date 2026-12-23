@@ -99,6 +99,39 @@ def test_ordinary_sft_and_multiturn_masks_stay_unchanged(modules):
     assert dataset.get_loss_mask(ids, 0).tolist() == [[0, 1, 0, 1, 0]]
 
 
+@pytest.mark.parametrize("max_length,long_targets", [(16, ["b", "c", "d", "[EOS]"]), (8, ["b", "c", "[EOS]"])])
+def test_multiturn_targets_stay_within_each_sequence(modules, max_length, long_targets):
+    vocab = ["[UNK]", "[EOS]", "[PAD]", "\n", "user", "assistant", "a", "b", "c", "d"]
+    backend = Tokenizer(models.WordLevel({token: i for i, token in enumerate(vocab)}, unk_token="[UNK]"))
+    backend.pre_tokenizer = pre_tokenizers.Sequence(
+        [pre_tokenizers.Split(" ", "removed"), pre_tokenizers.Split("\n", "isolated")]
+    )
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend, unk_token="[UNK]", eos_token="[EOS]", pad_token="[PAD]"
+    )
+    # Like ChatML, every turn ends with EOS and a newline that is stripped from the end of the sample.
+    tokenizer.chat_template = (
+        "{% for message in messages %}{{ message.role }} {{ message.content }} [EOS]{{ '\\n' }}{% endfor %}"
+        "{% if add_generation_prompt %}assistant {% endif %}"
+    )
+    messages = [
+        [{"role": "user", "content": "a"}, {"role": "assistant", "content": answer}] for answer in ("b", "b c d")
+    ]
+    data_args = SimpleNamespace(input_key="messages", output_key=None, apply_chat_template=True)
+    dataset = modules["datasets.sft_dataset"].SFTDataset(
+        Dataset.from_dict({"messages": messages}),
+        tokenizer,
+        max_length,
+        SimpleNamespace(args=SimpleNamespace(data=data_args)),
+        multiturn=True,
+        num_processors=None,
+    )
+    ids, _, mask = [x.squeeze(1) for x in dataset.collate_fn([dataset[0], dataset[1]])]
+    targets = [tokenizer.convert_ids_to_tokens(row[1:][m[:-1].bool()].tolist()) for row, m in zip(ids, mask)]
+    assert targets == [["b", "[EOS]"], long_targets]
+    assert mask[:, -1].sum() == 0
+
+
 @pytest.mark.parametrize("length", [0, 1])
 def test_pretrain_sequence_without_next_token_has_no_targets(modules, length):
     dataset = modules["datasets.sft_dataset"].SFTDataset.__new__(modules["datasets.sft_dataset"].SFTDataset)
