@@ -1,3 +1,4 @@
+from os.path import commonprefix
 from typing import Callable
 
 import torch
@@ -18,10 +19,16 @@ def preprocess_data(data, input_template=None, input_key="input", output_key=Non
                 response_message = [{"role": "assistant", "content": response_message}]
 
             prompt = apply_chat_template(prompt_message, tokenize=False, add_generation_prompt=True)
-            response = apply_chat_template(prompt_message + response_message, tokenize=False)[len(prompt) :]
+            full = apply_chat_template(prompt_message + response_message, tokenize=False)
+            # The generation prompt may differ from the completed chat (e.g. Qwen3.5 closes an empty
+            # <think> block that the response's own reasoning fills); split at the shared prefix.
+            prompt = commonprefix([prompt, full])
+            response = full[len(prompt) :]
         else:
             prompt = apply_chat_template(data[input_key][:-1], tokenize=False, add_generation_prompt=True)
-            response = apply_chat_template(data[input_key], tokenize=False)[len(prompt) :]
+            full = apply_chat_template(data[input_key], tokenize=False)
+            prompt = commonprefix([prompt, full])
+            response = full[len(prompt) :]
     else:
         prompt = data[input_key]
         if input_template:
