@@ -336,6 +336,10 @@ class ActorPPOTrainer(ABC):
             rollout_log_probs=experience.rollout_log_probs,
             **loss_batch_info,
         )
+        # Each loss is this micro-batch's share of the optimizer step's mean. ppo_train weights logged
+        # losses by tokens, so undo that weight to make the shares add up to the mean.
+        num_tokens = action_mask.sum().clamp(min=1)
+        log_scale = loss_batch_info["batch_num_tokens"] / (loss_batch_info["dp_size"] * num_tokens)
         experience.info["ppo_clip_ratio"] = clip_ratio.detach()
         experience.info["ppo_kl"] = ppo_kl.detach()
         if vllm_kl is not None:
@@ -357,7 +361,7 @@ class ActorPPOTrainer(ABC):
                 logprobs_diff = torch.zeros_like(action_log_probs)
             kl_loss = aggregate_loss(kl, experience.action_mask, **loss_batch_info)
             logprobs_diff = masked_mean(logprobs_diff, experience.action_mask)
-            experience.info["kl"] = kl_loss.detach()
+            experience.info["kl"] = kl_loss.detach() * log_scale
             experience.info["logprobs_diff"] = logprobs_diff.detach()
         else:
             kl_loss = 0
@@ -394,10 +398,10 @@ class ActorPPOTrainer(ABC):
                 self.strategy.moving_average(self.actor, self.ema_model, self.ema_beta, "cuda")
 
         # Per-token losses (0-D tensors, shape carries weighting info for ppo_train)
-        metrics = {"policy_loss": actor_loss.detach()}
+        metrics = {"policy_loss": actor_loss.detach() * log_scale}
         weights = {"policy_loss": "token"}
         if self.args.actor.entropy_coef is not None:
-            metrics["entropy_loss"] = entropy_loss.detach()
+            metrics["entropy_loss"] = entropy_loss.detach() * log_scale
             weights["entropy_loss"] = "token"
 
         # Non-reducible meta
