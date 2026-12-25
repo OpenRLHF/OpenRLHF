@@ -159,12 +159,19 @@ class MultiTurnAgentExecutor(AgentExecutorBase):
             current_obs_tokens = current_obs_tokens + action_tokens + feedback_tokens
 
             # Calculate rollout log probs
-            if sampling_params.logprobs is not None:
-                # action tokens logprobs
-                for i, logprob in enumerate(request_output.outputs[0].logprobs):
-                    rollout_log_probs.append(logprob[action_tokens[i]].logprob)
-                # dummy logprobs for the env feedback tokens
-                rollout_log_probs.extend([0.0] * len(feedback_tokens))
+            if rollout_log_probs is not None:
+                output_logprobs = request_output.outputs[0].logprobs
+                if output_logprobs is None:
+                    rollout_log_probs = None
+                else:
+                    # action tokens logprobs
+                    for token_id, logprob_dict in zip(action_tokens, output_logprobs):
+                        token_logprob = logprob_dict.get(token_id) if logprob_dict is not None else None
+                        rollout_log_probs.append(token_logprob.logprob if token_logprob is not None else 0.0)
+                    if len(output_logprobs) < len(action_tokens):
+                        rollout_log_probs.extend([0.0] * (len(action_tokens) - len(output_logprobs)))
+                    # dummy logprobs for the env feedback tokens
+                    rollout_log_probs.extend([0.0] * len(feedback_tokens))
 
             # Get sampling params from the environment step
             if step_result.get("sampling_params", None):
