@@ -156,3 +156,125 @@ def test_multiturn_truncation_reaches_reward_penalty(agent_modules, finish_reaso
         expected_reward = penalty_coef if penalty_coef < 0 else expected_reward * penalty_coef
     assert count == int(expected_truncated)
     assert experience.rewards.item() == expected_reward
+
+
+@pytest.mark.parametrize(
+    "turn_logprobs,expected_logprobs",
+    [
+        # Missing token entry and None dict fall back to 0.0 (matching SingleTurnAgentExecutor).
+        (
+            [[{65: SimpleNamespace(logprob=-0.2)}, {}, None]],
+            [0.0] * len("prompt") + [-0.2, 0.0, 0.0] + [0.0],
+        ),
+        # Shorter logprobs list pads trailing action tokens with 0.0.
+        (
+            [[{65: SimpleNamespace(logprob=-0.3)}]],
+            [0.0] * len("prompt") + [-0.3, 0.0, 0.0] + [0.0],
+        ),
+        # Longer logprobs list stays aligned with action_tokens without IndexError.
+        (
+            [[{65: SimpleNamespace(logprob=-0.4)}] * 5],
+            [0.0] * len("prompt") + [-0.4, -0.4, -0.4] + [0.0],
+        ),
+        # None logprobs disables rollout_log_probs cleanly instead of raising TypeError.
+        ([None], None),
+    ],
+)
+def test_multiturn_rollout_logprobs_handles_incomplete_entries(agent_modules, turn_logprobs, expected_logprobs):
+    agent, _, _ = agent_modules
+
+    class Environment(agent.AgentInstanceBase):
+        def __init__(self):
+            pass
+
+        async def step(self, states):
+            return {"rewards": torch.tensor(1.0), "environment_feedback": " ", "done": True}
+
+    class Engine:
+        def __init__(self):
+            self.calls = 0
+
+        async def generate(self, token_ids, params, **kwargs):
+            logprobs = turn_logprobs[self.calls]
+            self.calls += 1
+            return SimpleNamespace(
+                outputs=[SimpleNamespace(token_ids=[65, 65, 65], text="AAA", finish_reason="stop", logprobs=logprobs)]
+            )
+
+    def tokenizer(text, **kwargs):
+        return {"input_ids": torch.tensor([[ord(char) for char in text]])}
+
+    response = asyncio.run(
+        agent.MultiTurnAgentExecutor(Environment).execute(
+            "prompt", "label", SimpleNamespace(max_tokens=None, logprobs=1), 64, tokenizer, Engine()
+        )
+    )
+    assert response["rollout_log_probs"] == expected_logprobs
+    if expected_logprobs is not None:
+        assert len(response["rollout_log_probs"]) == len(response["observation_tokens"])
+
+
+def test_multiturn_rollout_logprobs_handles_sampling_params_toggle(agent_modules):
+    agent, _, _ = agent_modules
+
+    class EnableLogprobsEnv(agent.AgentInstanceBase):
+        def __init__(self):
+            self.steps = 0
+
+        async def step(self, states):
+            self.steps += 1
+            return {
+                "rewards": torch.tensor(1.0),
+                "environment_feedback": " ",
+                "done": self.steps == 2,
+                "sampling_params": SimpleNamespace(max_tokens=None, logprobs=1),
+            }
+
+    class DisableLogprobsEnv(agent.AgentInstanceBase):
+        def __init__(self):
+            self.steps = 0
+
+        async def step(self, states):
+            self.steps += 1
+            return {
+                "rewards": torch.tensor(1.0),
+                "environment_feedback": " ",
+                "done": self.steps == 2,
+                "sampling_params": SimpleNamespace(max_tokens=None, logprobs=None),
+            }
+
+    class Engine:
+        async def generate(self, token_ids, params, **kwargs):
+            return SimpleNamespace(
+                outputs=[
+                    SimpleNamespace(
+                        token_ids=[65, 66],
+                        text="AB",
+                        finish_reason="stop",
+                        logprobs=(
+                            [{65: SimpleNamespace(logprob=-0.1)}, {66: SimpleNamespace(logprob=-0.2)}]
+                            if params.logprobs is not None
+                            else None
+                        ),
+                    )
+                ]
+            )
+
+    def tokenizer(text, **kwargs):
+        return {"input_ids": torch.tensor([[ord(char) for char in text]])}
+
+    # Enabling logprobs mid-episode keeps rollout_log_probs=None instead of raising AttributeError.
+    resp_enabled = asyncio.run(
+        agent.MultiTurnAgentExecutor(EnableLogprobsEnv).execute(
+            "prompt", "label", SimpleNamespace(max_tokens=None, logprobs=None), 64, tokenizer, Engine()
+        )
+    )
+    assert resp_enabled["rollout_log_probs"] is None
+
+    # Disabling logprobs mid-episode resets rollout_log_probs=None instead of raising TypeError or misaligning.
+    resp_disabled = asyncio.run(
+        agent.MultiTurnAgentExecutor(DisableLogprobsEnv).execute(
+            "prompt", "label", SimpleNamespace(max_tokens=None, logprobs=1), 64, tokenizer, Engine()
+        )
+    )
+    assert resp_disabled["rollout_log_probs"] is None
