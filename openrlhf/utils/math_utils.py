@@ -218,6 +218,12 @@ def _normalize(expr: str | None) -> str | None:
     if len(expr) > 0 and expr[0] == "{" and expr[-1] == "}":
         expr = expr[1:-1]
     expr = re.sub(r",\\! *", "", expr)
+    # Decimal and SymPy read 101_2 as 1012. Keep a LaTeX subscript braced
+    # while leaving grouped decimal digits such as 1_000 alone.
+    if "_" in expr:
+        compact = expr.replace(" ", "")
+        if re.fullmatch(r"[+-]?\d+_(?:\d|\{\d+\})", compact):
+            return re.sub(r"_(\d)$", r"_{\1}", compact)
     if _str_is_int(expr):
         expr = str(_str_to_int(expr))
     if "\\" in expr:

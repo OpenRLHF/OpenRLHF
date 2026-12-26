@@ -14,3 +14,20 @@ def test_extract_boxed_answer_accepts_boxed_and_fbox(response):
     answer = math_utils.extract_boxed_answer(response)
     assert answer == "7"
     assert math_utils.grade_answer(answer, "7")
+
+
+@pytest.mark.parametrize(
+    "prediction, label, expected",
+    [
+        ("101_2", "1012", False),
+        ("1012", "101_{2}", False),
+        ("101_{2}", "10_{12}", False),
+        (" 101 _{2} ", "1012", False),
+        ("101_2", "101_{2}", True),
+        ("1_000", "1000", True),
+        ("1,012", "1012", True),
+    ],
+)
+def test_grade_answer_preserves_numeric_subscripts(prediction, label, expected):
+    answer = math_utils.extract_boxed_answer(rf"\boxed{{{prediction}}}")
+    assert math_utils.grade_answer(answer, label) is expected
