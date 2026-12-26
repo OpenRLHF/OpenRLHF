@@ -203,6 +203,13 @@ def test_epoch_updates_match_token_mean_reference(sft_module, lengths, gas, micr
     assert engine.boundary is None
 
 
+def test_train_loss_mean_uses_reduced_microbatches(sft_module):
+    trainer = _make_trainer(sft_module, [1, 2, 3, 1], gas=2, epochs=1)
+    trainer.strategy.all_reduce = MagicMock(side_effect=[{"gpt_loss": value} for value in (2.0, 4.0, 5.0, 9.0)])
+    trainer.fit(trainer.args)
+    assert [c["logs"]["loss_mean"] for c in trainer.checkpoints] == [3.0, 7.0]
+
+
 @pytest.mark.parametrize("checkpoint_index", range(3))
 @pytest.mark.parametrize("micro_batch_size", [1, 2])
 def test_resume_matches_uninterrupted_training(sft_module, checkpoint_index, micro_batch_size):
