@@ -265,6 +265,14 @@ class RemoteExperienceMaker:
 
         rewards = rewards.reshape(-1, args.rollout.n_samples_per_prompt)
 
+        # Clip the raw reward before baseline shaping. Clipping after shaping
+        # would bound the advantage instead: the default range caps a lone
+        # group_norm winner in a large group and shifts the group mean off
+        # zero, and clipping to the reward bounds would zero every negative
+        # shaped advantage.
+        if args.reward.clip_range:
+            rewards = rewards.clamp(min=args.reward.clip_range[0], max=args.reward.clip_range[1])
+
         if args.rollout.n_samples_per_prompt > 1:
             group_reward_stds = (
                 rewards.std(-1, keepdim=True)
@@ -302,7 +310,6 @@ class RemoteExperienceMaker:
                 self.kl_ctl.value,
                 experience.kl,
                 action_mask=experience.action_mask,
-                reward_clip_range=args.reward.clip_range,
             )
 
             if self.advantage_estimator == "gae":
