@@ -234,9 +234,10 @@ class Actor(nn.Module):
         """Returns action log probs"""
         batch, seqlen = sequences.size()
         if self.packing_samples:
-            sequences, position_ids, rolled_sequences, ring_attn_pad_len, indices = unpad_and_slice_tensor(
-                sequences, attention_mask, ring_attn_group
+            sequences, position_ids, rolled_sequences, ring_attn_pad_len, indices, packed_kwargs = (
+                unpad_and_slice_tensor(sequences, attention_mask, ring_attn_group, self.model.config)
             )
+            mm_inputs.update(packed_kwargs)
             foward_attention_mask = None
         else:
             # https://github.com/OpenRLHF/OpenRLHF/issues/217
