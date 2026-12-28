@@ -23,7 +23,7 @@ from vllm.distributed.weight_transfer.nccl_engine import NCCLTrainerInitInfo
 from vllm.utils.network_utils import get_open_port
 
 from openrlhf.models import Actor, PolicyLoss, aggregate_loss
-from openrlhf.models.utils import compute_approx_kl, masked_mean
+from openrlhf.models.utils import compute_approx_kl, log_probs_from_logits, masked_mean
 from openrlhf.trainer.ppo_utils.experience import Experience
 from openrlhf.utils import get_tokenizer
 from openrlhf.utils.deepspeed import DeepspeedStrategy
@@ -316,6 +316,7 @@ class ActorPPOTrainer(ABC):
             mm_inputs = merge_mm_train_inputs(experience.mm_train_inputs, sequences.device)
 
         # actor loss
+        score_centering = getattr(self.args.algo, "score_centering_topk", 0)
         action_log_probs, output = self.actor(
             sequences,
             action_mask,
@@ -328,19 +329,64 @@ class ActorPPOTrainer(ABC):
         )
 
         # loss function
-        actor_loss, clip_ratio, ppo_kl, vllm_kl, is_filter_ratio = self.actor_loss_fn(
-            action_log_probs,
-            old_action_log_probs,
-            advantages,
-            action_mask=experience.action_mask,
-            rollout_log_probs=experience.rollout_log_probs,
-            **loss_batch_info,
-        )
-        experience.info["ppo_clip_ratio"] = clip_ratio.detach()
-        experience.info["ppo_kl"] = ppo_kl.detach()
-        if vllm_kl is not None:
-            experience.info["vllm_kl"] = vllm_kl.detach()
-            experience.info["is_filter_ratio"] = is_filter_ratio.detach()
+        if score_centering:
+            if experience.rollout_topk_ids is None or experience.rollout_topk_log_probs is None:
+                raise ValueError("Score centering requires rollout top-k probabilities")
+            if self.strategy.ring_attn_group is not None:
+                raise ValueError("Score centering does not yet support ring attention")
+            batch, seqlen = sequences.shape
+            left_pad = seqlen - 1 - action_mask.shape[1]
+            # A model row predicts the next token, whose sampler head is stored with that token.
+            # Pad the final row, which has no next action, before selecting packed rows.
+            ids = torch.nn.functional.pad(experience.rollout_topk_ids.transpose(1, 2), (0, 0, left_pad, 1))
+            sampler_logp = torch.nn.functional.pad(
+                experience.rollout_topk_log_probs.transpose(1, 2), (0, 0, left_pad, 1), value=float("-inf")
+            )
+            if self.actor.packing_samples:
+                indices = attention_mask.flatten().nonzero(as_tuple=True)[0]
+                ids = ids.reshape(batch * seqlen, -1).index_select(0, indices).unsqueeze(0)
+                sampler_logp = sampler_logp.reshape(batch * seqlen, -1).index_select(0, indices).unsqueeze(0)
+            logits = output.logits
+            ids = ids.long()
+            head_logits = logits.gather(-1, ids)
+            anchor_logp = log_probs_from_logits(logits, ids[..., 0]).unsqueeze(-1)
+            head_logp = head_logits - head_logits[..., :1] + anchor_logp
+            with torch.no_grad():
+                p, q = head_logp.exp(), sampler_logp.exp()
+                p_mass, q_mass = p.sum(-1), q.sum(-1)
+                rho = (1 - q_mass).clamp_min(1e-6) / (1 - p_mass).clamp_min(1e-6)
+                residual = q - rho.unsqueeze(-1) * p
+            correction = (residual * head_logp).sum(-1)
+            if self.actor.packing_samples:
+                correction = (
+                    correction.new_zeros(batch * seqlen).scatter(0, indices, correction.flatten()).view(batch, seqlen)
+                )
+                q_mass = q_mass.new_zeros(batch * seqlen).scatter(0, indices, q_mass.flatten()).view(batch, seqlen)
+            correction = correction[:, :-1][:, -action_mask.shape[1] :]
+            q_mass = q_mass[:, :-1][:, -action_mask.shape[1] :]
+            token_loss = -advantages.detach() * (action_log_probs - correction)
+            actor_loss = aggregate_loss(
+                token_loss,
+                action_mask,
+                token_level_loss=self.args.actor.loss_agg_mode == "token-mean",
+                **loss_batch_info,
+            )
+            experience.info["score_centering_head_mass"] = masked_mean(q_mass, action_mask).detach()
+            experience.info["score_centering_correction"] = masked_mean(correction, action_mask).detach()
+        else:
+            actor_loss, clip_ratio, ppo_kl, vllm_kl, is_filter_ratio = self.actor_loss_fn(
+                action_log_probs,
+                old_action_log_probs,
+                advantages,
+                action_mask=experience.action_mask,
+                rollout_log_probs=experience.rollout_log_probs,
+                **loss_batch_info,
+            )
+            experience.info["ppo_clip_ratio"] = clip_ratio.detach()
+            experience.info["ppo_kl"] = ppo_kl.detach()
+            if vllm_kl is not None:
+                experience.info["vllm_kl"] = vllm_kl.detach()
+                experience.info["is_filter_ratio"] = is_filter_ratio.detach()
 
         if self.args.algo.kl.use_loss:
             if self.args.algo.kl.init_coef > 0:

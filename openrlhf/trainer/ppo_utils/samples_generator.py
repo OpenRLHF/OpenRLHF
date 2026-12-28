@@ -198,6 +198,7 @@ class SamplesGenerator:
         """Send prompts to rollout executors and return Ray object refs."""
         # The IS correction and the rollout KL both read the sampled tokens' log-probs from vLLM.
         need_logprobs = self.args.algo.advantage.is_correction_level != "off" or self.args.algo.kl.ref == "rollout"
+        topk = getattr(self.args.algo, "score_centering_topk", 0)
         sampling_params = SamplingParams(
             temperature=generate_kwargs.get("temperature", 1.0),
             top_p=generate_kwargs.get("top_p", 1.0),
@@ -205,7 +206,7 @@ class SamplesGenerator:
             max_tokens=generate_kwargs.get("max_new_tokens"),  # None = dynamic per-prompt
             min_tokens=generate_kwargs.get("min_new_tokens", 1),
             skip_special_tokens=generate_kwargs.get("skip_special_tokens", False),
-            logprobs=1 if need_logprobs else None,
+            logprobs=topk or (1 if need_logprobs else None),
         )
         truncate_length = generate_kwargs.get("max_len", 2048)
         n_samples = generate_kwargs.get("n_samples_per_prompt", self.args.rollout.n_samples_per_prompt)
@@ -270,6 +271,26 @@ class SamplesGenerator:
         else:
             rollout_log_probs = None
 
+        rollout_topk_ids = rollout_topk_log_probs = None
+        topk = getattr(self.args.algo, "score_centering_topk", 0)
+        if topk:
+            ids = response.get("rollout_topk_ids")
+            log_probs = response.get("rollout_topk_log_probs")
+            if (
+                ids is None
+                or log_probs is None
+                or len(ids) != len(tokenized_observation)
+                or len(log_probs) != len(ids)
+            ):
+                raise ValueError("Score centering requires top-k data for each token from the rollout executor")
+            rollout_topk_ids = torch.tensor(ids[1:truncate_length], dtype=torch.long).T.contiguous()
+            rollout_topk_log_probs = torch.tensor(log_probs[1:truncate_length], dtype=torch.float32).T.contiguous()
+            if (
+                rollout_topk_ids.shape != (topk, action_mask.numel())
+                or rollout_topk_log_probs.shape != rollout_topk_ids.shape
+            ):
+                raise ValueError("Invalid rollout top-k shape")
+
         # Collect simple stats about lengths and clipping.
         ones_indices = torch.where(action_mask)[0]
         response_length = (ones_indices[-1] - ones_indices[0] + 1).item() if len(ones_indices) else 0
@@ -299,6 +320,8 @@ class SamplesGenerator:
             attention_mask=attention_mask.unsqueeze(0),
             action_mask=action_mask.unsqueeze(0),
             rollout_log_probs=rollout_log_probs.unsqueeze(0) if rollout_log_probs is not None else None,
+            rollout_topk_ids=rollout_topk_ids.unsqueeze(0) if rollout_topk_ids is not None else None,
+            rollout_topk_log_probs=rollout_topk_log_probs.unsqueeze(0) if rollout_topk_log_probs is not None else None,
             prompts=[response["prompt"]],
             labels=[response["label"]],
             images=[response.get("images")],

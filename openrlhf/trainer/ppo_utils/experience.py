@@ -46,6 +46,8 @@ class Experience:
     action_log_probs: torch.Tensor = tensor_field("step", default=None)  # (B, A) log π_θ(a|s)  current policy
     base_action_log_probs: torch.Tensor = tensor_field("step", default=None)  # (B, A) log π_ref(a|s) reference policy
     rollout_log_probs: torch.Tensor = tensor_field("step", default=None)  # (B, A) log π_old(a|s) rollout policy
+    rollout_topk_ids: torch.Tensor = tensor_field("step", default=None)  # (B, K, A)
+    rollout_topk_log_probs: torch.Tensor = tensor_field("step", default=None)  # (B, K, A)
 
     # ── Value estimation ──
     values: torch.Tensor = tensor_field("step", default=None)  # (B, A) V(s)
@@ -242,7 +244,7 @@ def remove_padding_in_sequences(items: List[Experience]) -> List[Experience]:
         for f in fields(Experience):
             value = getattr(item, f.name)
             if isinstance(value, torch.Tensor) and Experience.is_step_tensor_field(f.name):
-                setattr(item, f.name, value[:right_pad])
+                setattr(item, f.name, value[..., :right_pad])
 
     return items
 

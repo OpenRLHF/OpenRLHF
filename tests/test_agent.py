@@ -144,6 +144,7 @@ def test_multiturn_truncation_reaches_reward_penalty(agent_modules, finish_reaso
     assert response["reward"] == len(finish_reasons)
 
     generator = samples.SamplesGenerator.__new__(samples.SamplesGenerator)
+    generator.args = SimpleNamespace(algo=SimpleNamespace(score_centering_topk=0))
     experience = generator._process_response_into_experience(response, max_len=64)
     assert experience.truncated.item() is expected_truncated
     assert experience.sequences.shape[1] <= 64
@@ -156,3 +157,121 @@ def test_multiturn_truncation_reaches_reward_penalty(agent_modules, finish_reaso
         expected_reward = penalty_coef if penalty_coef < 0 else expected_reward * penalty_coef
     assert count == int(expected_truncated)
     assert experience.rewards.item() == expected_reward
+
+
+@pytest.mark.parametrize("topk", [32, 128])
+def test_score_centering_rollout_head_alignment(agent_modules, topk):
+    agent, samples, _ = agent_modules
+
+    class Engine:
+        async def generate(self, token_ids, params, **kwargs):
+            head = {i: SimpleNamespace(logprob=-1.0 - i / 100) for i in range(topk)}
+            head[999] = SimpleNamespace(logprob=-20.0)
+            return SimpleNamespace(
+                outputs=[
+                    SimpleNamespace(
+                        token_ids=[999, 1],
+                        finish_reason="stop",
+                        logprobs=[head, head],
+                    )
+                ]
+            )
+
+    def tokenizer(text, **kwargs):
+        return {"input_ids": torch.tensor([[8, 9, 10]])}
+
+    response = asyncio.run(
+        agent.SingleTurnAgentExecutor().execute(
+            "prompt", "label", SimpleNamespace(max_tokens=2, logprobs=topk), 10, tokenizer, Engine()
+        )
+    )
+    assert response["rollout_log_probs"][-2] == -20.0
+    assert response["rollout_topk_ids"][-2] == list(range(topk))
+    generator = samples.SamplesGenerator.__new__(samples.SamplesGenerator)
+    generator.args = SimpleNamespace(algo=SimpleNamespace(score_centering_topk=topk))
+    exp = generator._process_response_into_experience(response, max_len=4)
+    assert exp.action_mask.tolist() == [[0, 0, 1]]
+    assert exp.rollout_topk_ids.shape == (1, topk, 3)
+    assert exp.rollout_topk_ids[0, :, -1].tolist() == list(range(topk))
+    assert exp.rollout_topk_log_probs[0, 0, -1].item() == -1.0
+
+
+def test_score_centering_multiturn_feedback_alignment(agent_modules):
+    agent, samples, _ = agent_modules
+    topk = 32
+
+    class Environment(agent.AgentInstanceBase):
+        def __init__(self):
+            self.steps = 0
+
+        async def step(self, states):
+            self.steps += 1
+            return {"rewards": torch.tensor(1.0), "environment_feedback": "F", "done": self.steps == 2}
+
+    class Engine:
+        async def generate(self, token_ids, params, **kwargs):
+            head = {i: SimpleNamespace(logprob=-1.0 - i / 100) for i in range(topk)}
+            return SimpleNamespace(
+                outputs=[SimpleNamespace(token_ids=[1], text="A", finish_reason="stop", logprobs=[head])]
+            )
+
+    def tokenizer(text, **kwargs):
+        return {"input_ids": torch.tensor([[ord(char) for char in text]])}
+
+    response = asyncio.run(
+        agent.MultiTurnAgentExecutor(Environment).execute(
+            "P", "label", SimpleNamespace(max_tokens=1, logprobs=topk), 20, tokenizer, Engine()
+        )
+    )
+    generator = samples.SamplesGenerator.__new__(samples.SamplesGenerator)
+    generator.args = SimpleNamespace(algo=SimpleNamespace(score_centering_topk=topk))
+    exp = generator._process_response_into_experience(response, max_len=20)
+    assert exp.action_mask.tolist() == [[1, 0, 1, 0]]
+    assert exp.rollout_topk_ids[0, :, 0].tolist() == list(range(topk))
+    assert exp.rollout_topk_ids[0, :, 2].tolist() == list(range(topk))
+    assert torch.isneginf(exp.rollout_topk_log_probs[0, :, 1]).all()
+
+
+def test_score_centering_rejects_inplace_sampling_changes(agent_modules):
+    agent, _, _ = agent_modules
+
+    class Environment(agent.AgentInstanceBase):
+        def __init__(self):
+            pass
+
+        async def step(self, states):
+            states["sampling_params"].temperature = 0.5
+            return {"rewards": torch.tensor(1.0), "environment_feedback": "", "done": True}
+
+    class Engine:
+        async def generate(self, token_ids, params, **kwargs):
+            head = {i: SimpleNamespace(logprob=-1.0 - i / 100) for i in range(32)}
+            return SimpleNamespace(
+                outputs=[SimpleNamespace(token_ids=[1], text="A", finish_reason="stop", logprobs=[head])]
+            )
+
+    def tokenizer(text, **kwargs):
+        return {"input_ids": torch.tensor([[1]])}
+
+    params = SimpleNamespace(max_tokens=1, logprobs=32, temperature=1.0)
+    with pytest.raises(ValueError, match="unchanged sampling parameters"):
+        asyncio.run(agent.MultiTurnAgentExecutor(Environment).execute("P", "label", params, 20, tokenizer, Engine()))
+
+
+def test_score_centering_rejects_missing_sampled_token_logprob(agent_modules):
+    agent, _, _ = agent_modules
+
+    class Engine:
+        async def generate(self, token_ids, params, **kwargs):
+            head = {i: SimpleNamespace(logprob=-1.0 - i / 100) for i in range(32)}
+            return SimpleNamespace(outputs=[SimpleNamespace(token_ids=[999], finish_reason="stop", logprobs=[head])])
+
+    def tokenizer(text, **kwargs):
+        return {"input_ids": torch.tensor([[1]])}
+
+    with pytest.raises(ValueError, match="sampled token"):
+        asyncio.run(
+            agent.SingleTurnAgentExecutor().execute(
+                "P", "label", SimpleNamespace(max_tokens=1, logprobs=32), 10, tokenizer, Engine()
+            )
+        )

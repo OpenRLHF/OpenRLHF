@@ -92,6 +92,9 @@ class MultiTurnAgentExecutor(AgentExecutorBase):
             rollout_log_probs = [0.0] * len(current_obs_tokens)
         else:
             rollout_log_probs = None
+        topk = sampling_params.logprobs if sampling_params.logprobs and sampling_params.logprobs > 1 else 0
+        rollout_topk_ids = [[0] * topk for _ in current_obs_tokens] if topk else None
+        rollout_topk_log_probs = [[float("-inf")] * topk for _ in current_obs_tokens] if topk else None
 
         # Execute multiple steps of interaction
         while True:
@@ -109,6 +112,11 @@ class MultiTurnAgentExecutor(AgentExecutorBase):
             action_tokens = request_output.outputs[0].token_ids
             action_text = request_output.outputs[0].text
             is_truncated = request_output.outputs[0].finish_reason == "length"
+            if topk and (
+                request_output.outputs[0].logprobs is None
+                or len(request_output.outputs[0].logprobs) != len(action_tokens)
+            ):
+                raise ValueError("vLLM did not return top-k log probabilities for every generated token")
 
             # Record action range in token space
             action_start = len(current_obs_tokens)
@@ -122,7 +130,10 @@ class MultiTurnAgentExecutor(AgentExecutorBase):
                 "label": label,
                 "sampling_params": sampling_params,
             }
+            sampling_snapshot = deepcopy(sampling_params) if topk else None
             step_result = await agent_instance.step(states)
+            if topk and (step_result.get("sampling_params") or sampling_params) != sampling_snapshot:
+                raise ValueError("Score centering requires unchanged sampling parameters across agent turns")
 
             total_reward += step_result["rewards"].item()
             final_scores = step_result.get("scores", total_reward)
@@ -163,8 +174,17 @@ class MultiTurnAgentExecutor(AgentExecutorBase):
                 # action tokens logprobs
                 for i, logprob in enumerate(request_output.outputs[0].logprobs):
                     rollout_log_probs.append(logprob[action_tokens[i]].logprob)
+                    if topk:
+                        head = sorted(logprob.items(), key=lambda item: item[1].logprob, reverse=True)[:topk]
+                        if len(head) != topk:
+                            raise ValueError("vLLM returned fewer top-k log probabilities than requested")
+                        rollout_topk_ids.append([token for token, _ in head])
+                        rollout_topk_log_probs.append([value.logprob for _, value in head])
                 # dummy logprobs for the env feedback tokens
                 rollout_log_probs.extend([0.0] * len(feedback_tokens))
+                if topk:
+                    rollout_topk_ids.extend([[0] * topk for _ in feedback_tokens])
+                    rollout_topk_log_probs.extend([[float("-inf")] * topk for _ in feedback_tokens])
 
             # Get sampling params from the environment step
             if step_result.get("sampling_params", None):
@@ -184,6 +204,8 @@ class MultiTurnAgentExecutor(AgentExecutorBase):
             "observation_tokens": current_obs_tokens,
             "action_ranges": action_ranges,
             "rollout_log_probs": rollout_log_probs,
+            "rollout_topk_ids": rollout_topk_ids,
+            "rollout_topk_log_probs": rollout_topk_log_probs,
             "truncated": is_truncated,
             "extra_logs": extra_logs,
         }
@@ -262,11 +284,24 @@ class SingleTurnAgentExecutor(AgentExecutorBase):
 
         # Calculate rollout log probs.
         rollout_log_probs = None
+        topk = sampling_params.logprobs if sampling_params.logprobs and sampling_params.logprobs > 1 else 0
+        rollout_topk_ids = [[0] * topk for _ in prompt_token_ids] if topk else None
+        rollout_topk_log_probs = [[float("-inf")] * topk for _ in prompt_token_ids] if topk else None
+        if topk and (generation_output.logprobs is None or len(generation_output.logprobs) != len(action_token_ids)):
+            raise ValueError("vLLM did not return top-k log probabilities for every generated token")
         if sampling_params.logprobs is not None and generation_output.logprobs is not None:
             rollout_log_probs = [0.0] * len(prompt_token_ids)
             for token_id, logprob_dict in zip(action_token_ids, generation_output.logprobs):
                 token_logprob = logprob_dict.get(token_id)
+                if topk and token_logprob is None:
+                    raise ValueError("vLLM did not return the sampled token's log probability")
                 rollout_log_probs.append(token_logprob.logprob if token_logprob is not None else 0.0)
+                if topk:
+                    head = sorted(logprob_dict.items(), key=lambda item: item[1].logprob, reverse=True)[:topk]
+                    if len(head) != topk:
+                        raise ValueError("vLLM returned fewer top-k log probabilities than requested")
+                    rollout_topk_ids.append([token for token, _ in head])
+                    rollout_topk_log_probs.append([value.logprob for _, value in head])
 
         # Store the final response.
         output = {
@@ -279,6 +314,8 @@ class SingleTurnAgentExecutor(AgentExecutorBase):
             "observation_tokens": observation_token_ids,
             "action_ranges": action_ranges,
             "rollout_log_probs": rollout_log_probs,
+            "rollout_topk_ids": rollout_topk_ids,
+            "rollout_topk_log_probs": rollout_topk_log_probs,
             # Truncation flag (finish_reason == "length")
             "truncated": is_truncated,
             # Reward-related fields (filled by reward/agent variants).

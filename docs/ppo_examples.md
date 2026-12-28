@@ -67,3 +67,32 @@ Assistant: 1. **Performance:** In terms of raw performance, NVIDIA typically out
 4. **Application Support:** NVIDIA's GPUs have better support for certain applications, particularly in the fields of deep learning and artificial intelligence. AMD's GPUs, however, have better support for certain games and video editing software.
 
 In summary, NVIDIA's GPUs tend to be more powerful and efficient for certain tasks, while AMD's GPUs are better suited for other tasks and have better support for certain applications. Ultimately, the choice between the two depends on the specific needs and preferences of the user.
+
+### REINFORCE with score centering
+
+For synchronous vLLM training, add the following options to a Ray training
+recipe, and choose either 32 or 128 sampler log probabilities per token:
+
+```bash
+--algo.advantage.estimator reinforce \
+--actor.policy_loss_type reinforce \
+--algo.score_centering_topk 128 \
+--rollout.top_p 1.0 \
+--algo.kl.init_coef 0
+```
+
+Score centering is disabled by default. It records the vLLM sampler's
+processed top-k log probabilities and approximates the unrecorded tail with the
+training distribution, rescaled to the sampler's tail mass. The policy loss is
+REINFORCE with the expected score subtracted; it is not PPO clipping or an
+importance sampling correction. `score_centering_head_mass` and
+`score_centering_correction` are logged with the other actor metrics.
+The repository's REINFORCE advantage normalization still applies.
+
+The current implementation requires positive rollout temperature, synchronous
+training, no ring attention and `--algo.advantage.is_correction_level off`. Custom agent executors
+must return `rollout_topk_ids` and `rollout_topk_log_probs` for every observation
+token, aligned with `observation_tokens`; the built-in single- and multi-turn
+executors provide these fields. Multi-turn agents must preserve the sampling
+parameters across turns. The repository's rollout backend is vLLM; it does not
+currently provide an SGLang training backend.
