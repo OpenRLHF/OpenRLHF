@@ -370,9 +370,13 @@ def grade_answer_sympy(given_answer: str, ground_truth: str) -> bool:
         is_correct = False
         for gt_elem, given_elem in zip(ground_truth_elems, given_elems, strict=False):
             if _is_frac(gt_elem) and _is_frac(given_elem):
-                is_correct = gt_elem == given_elem
+                # Exact string match is the common fast path; fall back to symbolic
+                # equivalence for mathematically equal fractions written differently.
+                is_correct = gt_elem == given_elem or are_equal_under_sympy(gt_elem, given_elem)
             elif _str_is_int(gt_elem) != _str_is_int(given_elem):
-                is_correct = False
+                # Different surface forms (e.g. 4 vs 8/2, 2 vs sqrt(4)) can still be
+                # mathematically equal.
+                is_correct = are_equal_under_sympy(gt_elem, given_elem)
             else:
                 is_correct = are_equal_under_sympy(gt_elem, given_elem)
             if not is_correct:
