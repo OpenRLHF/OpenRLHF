@@ -14,3 +14,17 @@ def test_extract_boxed_answer_accepts_boxed_and_fbox(response):
     answer = math_utils.extract_boxed_answer(response)
     assert answer == "7"
     assert math_utils.grade_answer(answer, "7")
+
+
+@pytest.mark.parametrize(
+    "given,ground_truth",
+    [
+        ("\\frac{2}{4}", "\\frac{1}{2}"),
+        ("8/2", "4"),
+        ("2*2", "4"),
+        ("\\sqrt{4}", "2"),
+        ("0.5", "\\frac{1}{2}"),
+    ],
+)
+def test_grade_answer_accepts_mathematically_equivalent_forms(given, ground_truth):
+    assert math_utils.grade_answer(given, ground_truth)
