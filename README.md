@@ -256,7 +256,7 @@ OpenRLHF provides a complete RLHF pipeline with agent-based flexibility:
 
 **Scalability**
 - DeepSpeed AutoTP for tensor parallelism (see `--ds.tensor_parallel_size` in training scripts)
-- [RingAttention](./examples/test_scripts/train_dpo_ring_llama.sh) for long context (`--ds.ring_attn_size`)
+- [RingAttention](./examples/scripts/train_reinforce_baseline_hybrid_engine.sh) for long context (`--ds.ring_attn_size`)
 - Multi-node training with [SLURM](./examples/scripts/train_ppo_ray_slurm.sh)
 
 **Model Support**
