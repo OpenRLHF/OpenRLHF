@@ -221,6 +221,7 @@ def create_vllm_engines(
     agent_func_path: Optional[str] = None,
     remote_rm_url: Optional[str] = None,
     max_images_per_prompt: int = 0,
+    max_logprobs: int = 1,
 ):
     """Spin up a set of vLLM Ray actors with consistent placement."""
     # Detect VLM pad token IDs once, shared across all engines.
@@ -293,7 +294,7 @@ def create_vllm_engines(
 
         if logprobs_mode:
             actor_kwargs["logprobs_mode"] = logprobs_mode
-            actor_kwargs["max_logprobs"] = 1
+            actor_kwargs["max_logprobs"] = max_logprobs
             assert version.parse(vllm.__version__) > version.parse(
                 "0.10.0"
             ), "vLLM > 0.10.0 is required for logprobs_mode"

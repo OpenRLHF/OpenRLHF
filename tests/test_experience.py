@@ -72,3 +72,19 @@ def test_balance_experiences_preserves_divisible_and_ragged_batches(sample_count
     assert all(size > 0 for size in batch_sizes)
     assert sum(batch_sizes) == sample_count
     assert sorted(output_prompts) == sorted(f"sample-{index}" for index in range(sample_count))
+
+
+def test_topk_step_tensors_follow_sequence_padding_and_removal():
+    module = _experience_module
+    inputs = []
+    for length in (5, 3):
+        item = _make_experience(length, length)
+        item.rollout_topk_ids = torch.arange(2 * (length - 1)).reshape(1, 2, length - 1)
+        item.rollout_topk_log_probs = item.rollout_topk_ids.float()
+        inputs.append(item)
+    batch = Experience.concat_experiences(inputs, 0)
+    assert batch.rollout_topk_ids.shape == (2, 2, 4)
+    split = module.remove_padding_in_sequences(module.split_experience_batch(batch))
+    assert split[1].rollout_topk_ids.shape == (2, 2)
+    rebatched = module.make_experience_batch(split)
+    assert torch.equal(rebatched.rollout_topk_ids, batch.rollout_topk_ids)

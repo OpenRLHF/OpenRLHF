@@ -79,12 +79,17 @@ def train(args):
             args.vllm.enable_sleep,
             (
                 "processed_logprobs"
-                if args.algo.advantage.is_correction_level != "off" or args.algo.kl.ref == "rollout"
+                if (
+                    args.algo.advantage.is_correction_level != "off"
+                    or args.algo.kl.ref == "rollout"
+                    or args.algo.score_centering_topk
+                )
                 else None
             ),
             agent_func_path=args.train.agent_func_path,
             remote_rm_url=args.reward.remote_url,
             max_images_per_prompt=getattr(args.data, "max_images_per_prompt", 0),
+            max_logprobs=max(1, args.algo.score_centering_topk),
         )
 
     actor_model = RayActorGroup(
@@ -440,7 +445,14 @@ if __name__ == "__main__":
     parser.add_argument("--algo.kl.target", type=float, default=None)
     parser.add_argument("--algo.kl.horizon", type=int, default=10000)
     parser.add_argument("--algo.kl.init_coef", type=float, default=0.01, help="KL penalty in PPO")
-    parser.add_argument("--actor.policy_loss_type", type=str, default="ppo", choices=["ppo", "gspo"])
+    parser.add_argument("--actor.policy_loss_type", type=str, default="ppo", choices=["ppo", "gspo", "reinforce"])
+    parser.add_argument(
+        "--algo.score_centering_topk",
+        type=int,
+        choices=[0, 32, 128],
+        default=0,
+        help="Sampler top-k log probabilities for REINFORCE score centering (0 disables it).",
+    )
     parser.add_argument(
         "--actor.loss_agg_mode",
         type=str,
@@ -644,6 +656,24 @@ if __name__ == "__main__":
     from openrlhf.utils.config import hierarchize
 
     args = hierarchize(args)
+
+    if args.algo.score_centering_topk:
+        if args.actor.policy_loss_type != "reinforce" or args.algo.advantage.estimator != "reinforce":
+            raise ValueError(
+                "Score centering requires --actor.policy_loss_type reinforce and --algo.advantage.estimator reinforce"
+            )
+        if args.algo.advantage.is_correction_level != "off":
+            raise ValueError("Score centering does not support importance sampling correction")
+        if args.rollout.top_p != 1.0 or args.rollout.temperature <= 0:
+            raise ValueError("Score centering requires top_p=1 and temperature > 0")
+        if not args.vllm.num_engines or args.vllm.num_engines < 0:
+            raise ValueError("Score centering requires a vLLM rollout engine")
+        if args.train.async_enable:
+            raise ValueError("Score centering currently requires synchronous training")
+        if args.ds.ring_attn_size > 1:
+            raise ValueError("Score centering does not yet support ring attention")
+    elif args.actor.policy_loss_type == "reinforce":
+        raise ValueError("--actor.policy_loss_type reinforce requires --algo.score_centering_topk")
 
     # Validate arguments
     if args.actor.eps_clip_low_high is None:

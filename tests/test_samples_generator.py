@@ -136,3 +136,25 @@ def test_dynamic_filtering_preserves_terminal_accepted_rollouts(samples_generato
     assert prompts_consumed == 3
     assert exhausted is True
     assert fake_ray.cancelled == []
+
+
+@pytest.mark.parametrize("topk", [0, 32, 128])
+def test_score_centering_requests_sampler_logprobs(samples_generator_module, topk):
+    module, _ = samples_generator_module
+    module.SamplingParams = lambda **kwargs: SimpleNamespace(**kwargs)
+    generator = module.SamplesGenerator.__new__(module.SamplesGenerator)
+    generator.args = SimpleNamespace(
+        algo=SimpleNamespace(
+            score_centering_topk=topk,
+            advantage=SimpleNamespace(is_correction_level="off"),
+            kl=SimpleNamespace(ref="model"),
+        ),
+        rollout=SimpleNamespace(n_samples_per_prompt=1),
+    )
+    engine = MagicMock()
+    engine.get_num_unfinished_requests.remote.return_value = 0
+    generator.vllm_engines = [engine]
+    generator.tokenizer = object()
+    generator._dispatch_prompts_to_vllm(["prompt"], ["label"], max_len=32)
+    params = engine.generate_responses.remote.call_args.kwargs["sampling_params"]
+    assert params.logprobs == (topk or None)
