@@ -96,7 +96,6 @@ def test_entropy_matches_temperature_scaled_policy(temperature):
     assert torch.allclose(output.entropy, expected_entropy, atol=1e-5)
 
 
-
 def _run_score_centering_step(actor, sequences, attention, mask, ids, log_probs, advantages):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
@@ -120,9 +119,13 @@ def _run_score_centering_step(actor, sequences, attention, mask, ids, log_probs,
     trainer.aux_loss = False
     trainer.ema_model = None
     exp = Experience(
-        sequences=sequences, attention_mask=attention, action_mask=mask,
-        action_log_probs=torch.zeros_like(advantages), advantages=advantages,
-        rollout_topk_ids=ids, rollout_topk_log_probs=log_probs,
+        sequences=sequences,
+        attention_mask=attention,
+        action_mask=mask,
+        action_log_probs=torch.zeros_like(advantages),
+        advantages=advantages,
+        rollout_topk_ids=ids,
+        rollout_topk_log_probs=log_probs,
     )
     actor.zero_grad()
     result = trainer.training_step(exp, 0, 0, {"dp_size": 1, "batch_num_tokens": mask.sum()})

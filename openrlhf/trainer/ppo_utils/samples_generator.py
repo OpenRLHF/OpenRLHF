@@ -276,7 +276,12 @@ class SamplesGenerator:
         if topk:
             ids = response.get("rollout_topk_ids")
             log_probs = response.get("rollout_topk_log_probs")
-            if ids is None or log_probs is None or len(ids) != len(tokenized_observation) or len(log_probs) != len(ids):
+            if (
+                ids is None
+                or log_probs is None
+                or len(ids) != len(tokenized_observation)
+                or len(log_probs) != len(ids)
+            ):
                 raise ValueError("Score centering requires top-k data for each token from the rollout executor")
             rollout_topk_ids = torch.tensor(ids[1:truncate_length], dtype=torch.long).T.contiguous()
             rollout_topk_log_probs = torch.tensor(log_probs[1:truncate_length], dtype=torch.float32).T.contiguous()

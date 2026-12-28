@@ -230,13 +230,27 @@ def test_score_centering_rejects_incompatible_cli_options(monkeypatch, options, 
     from pathlib import Path
 
     path = Path(__file__).resolve().parents[1] / "openrlhf" / "cli" / "train_ppo_ray.py"
-    config_spec = importlib.util.spec_from_file_location("openrlhf.utils.config", path.parents[1] / "utils" / "config.py")
+    config_spec = importlib.util.spec_from_file_location(
+        "openrlhf.utils.config", path.parents[1] / "utils" / "config.py"
+    )
     config = importlib.util.module_from_spec(config_spec)
     config_spec.loader.exec_module(config)
     monkeypatch.setitem(sys.modules, "openrlhf.utils.config", config)
-    monkeypatch.setattr(sys, "argv", [
-        str(path), "--vllm.num_engines", "1", "--algo.advantage.estimator", "reinforce",
-        "--actor.policy_loss_type", "reinforce", "--algo.score_centering_topk", "32", *options,
-    ])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(path),
+            "--vllm.num_engines",
+            "1",
+            "--algo.advantage.estimator",
+            "reinforce",
+            "--actor.policy_loss_type",
+            "reinforce",
+            "--algo.score_centering_topk",
+            "32",
+            *options,
+        ],
+    )
     with pytest.raises(ValueError, match=message):
         runpy.run_path(str(path), run_name="__main__")
