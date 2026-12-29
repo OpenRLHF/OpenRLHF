@@ -14,3 +14,23 @@ def test_extract_boxed_answer_accepts_boxed_and_fbox(response):
     answer = math_utils.extract_boxed_answer(response)
     assert answer == "7"
     assert math_utils.grade_answer(answer, "7")
+
+
+@pytest.mark.parametrize(
+    "answer, target, expected",
+    [
+        (r"17\bmod 5", "175", False),
+        (r"17\mod{5}", "175", False),
+        (r"2\pmod{7}", "27", False),
+        (r"2\pod{7}", "27", False),
+        (r"1\pmod{23}", r"12\pmod{3}", False),
+        (r"17\text{ mod }5", "17", False),
+        (r"2\text{ (mod 7)}", "2", False),
+        (r"17\bmod 5", r"17 \mod{5}", True),
+        (r"2\pmod{7}", r"2 \pmod 7", True),
+        (r"17\text{ cm}", "17", True),
+    ],
+)
+def test_grade_answer_preserves_modular_notation(answer, target, expected):
+    assert math_utils.grade_answer(answer, target) is expected
+    assert math_utils.grade_answer(target, answer) is expected
