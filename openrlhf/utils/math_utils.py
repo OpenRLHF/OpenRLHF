@@ -72,6 +72,8 @@ def _strip_string(string: str) -> str:
         if "\\text{ " in expr:
             splits = expr.split("\\text{ ")
             assert len(splits) == 2
+            if re.match(r"\s*\(?\s*mod(?:ulo)?\b", splits[1]):
+                return expr  # A modulus changes the answer.
             return splits[0]
         return expr
 
@@ -145,6 +147,9 @@ def _parse_latex(expr: str) -> str:
     expr = expr.replace("\\tfrac", "\\frac")
     expr = expr.replace("\\dfrac", "\\frac")
     expr = expr.replace("\\frac", " \\frac")
+    # latex2text drops these commands, turning e.g. 17\bmod 5 into 175.
+    expr = re.sub(r"\\(?:bmod|mod)(?![a-zA-Z])", "mod", expr)
+    expr = re.sub(r"\\(?:pmod|pod)(?![a-zA-Z])", "pmod", expr)
     expr = latex2text.LatexNodes2Text().latex_to_text(expr)
     expr = expr.replace("√", "sqrt")
     expr = expr.replace("π", "pi")
