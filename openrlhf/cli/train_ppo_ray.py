@@ -681,7 +681,12 @@ if __name__ == "__main__":
     assert len(threshold) == 2, "--algo.advantage.is_correction_threshold takes HIGH or LOW HIGH"
 
     # Which IS correction score centering composes with is checked where the loss is built (PolicyLoss).
-    if args.algo.advantage.score_centering_top_k:
+    if args.algo.advantage.score_centering_top_k != 0:
+        # Rollout executors only populate top-k log-probs when SamplingParams.logprobs > 1.
+        assert args.algo.advantage.score_centering_top_k >= 2, (
+            "--algo.advantage.score_centering_top_k must be 0 (disabled) or >= 2, "
+            f"got {args.algo.advantage.score_centering_top_k}"
+        )
         # The centered term is the REINFORCE score: a second epoch over the batch moves the policy ratio
         # off 1 and the clipped surrogate no longer is that score.
         assert args.train.max_epochs == 1, "--algo.advantage.score_centering_top_k requires --train.max_epochs 1"
