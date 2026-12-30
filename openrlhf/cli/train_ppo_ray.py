@@ -79,9 +79,12 @@ def train(args):
             args.vllm.enable_sleep,
             (
                 "processed_logprobs"
-                if args.algo.advantage.is_correction_level != "off" or args.algo.kl.ref == "rollout"
+                if args.algo.advantage.is_correction_level != "off"
+                or args.algo.kl.ref == "rollout"
+                or args.algo.advantage.score_centering_top_k
                 else None
             ),
+            max_logprobs=max(args.algo.advantage.score_centering_top_k, 1),
             agent_func_path=args.train.agent_func_path,
             remote_rm_url=args.reward.remote_url,
             max_images_per_prompt=getattr(args.data, "max_images_per_prompt", 0),
@@ -169,6 +172,7 @@ def train(args):
         max_new_tokens=args.rollout.max_new_tokens,
         temperature=args.rollout.temperature,
         top_p=args.rollout.top_p,
+        top_logprobs=args.algo.advantage.score_centering_top_k,
     )
 
     # training update steps
@@ -302,6 +306,14 @@ if __name__ == "__main__":
         nargs="+",
         default=[0.5, 5.0],
         help="LOW HIGH bounds on the gated statistic, or a single HIGH for an upper bound only (a trust-region delta).",
+    )
+    parser.add_argument(
+        "--algo.advantage.score_centering_top_k",
+        type=int,
+        default=0,
+        help="Score centering (https://arxiv.org/abs/2609.20807): subtract the rollout sampler's expected score over "
+        "its top-k tokens from the policy loss, an off-policy correction without an importance ratio. 0 disables it; "
+        "composes with is_correction_level off | token.",
     )
 
     # Async training using ray
@@ -667,6 +679,20 @@ if __name__ == "__main__":
     if len(threshold) == 1:  # a single value is an upper bound only
         threshold.insert(0, 0.0)
     assert len(threshold) == 2, "--algo.advantage.is_correction_threshold takes HIGH or LOW HIGH"
+
+    # Which IS correction score centering composes with is checked where the loss is built (PolicyLoss).
+    if args.algo.advantage.score_centering_top_k:
+        # The centered term is the REINFORCE score: a second epoch over the batch moves the policy ratio
+        # off 1 and the clipped surrogate no longer is that score.
+        assert args.train.max_epochs == 1, "--algo.advantage.score_centering_top_k requires --train.max_epochs 1"
+        # The head plus the reconstructed tail must be the distribution the engine sampled from: a top-p
+        # nucleus truncates the tail and greedy decoding has no distribution at all.
+        assert (
+            args.rollout.top_p == 1.0 and args.rollout.temperature > 0
+        ), "--algo.advantage.score_centering_top_k requires --rollout.top_p 1.0 and --rollout.temperature > 0"
+        assert (
+            args.ds.ring_attn_size == 1
+        ), "--algo.advantage.score_centering_top_k requires --ds.ring_attn_size 1 (the head is not ring-sharded)"
 
     if args.algo.advantage.estimator not in ["gae"]:
         args.critic.model_name_or_path = None

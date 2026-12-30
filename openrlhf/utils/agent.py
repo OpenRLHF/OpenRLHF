@@ -5,10 +5,19 @@ from copy import deepcopy
 from itertools import cycle
 
 import aiohttp
+import numpy as np
 
 from openrlhf.utils.logging_utils import init_logger
 
 logger = init_logger(__name__)
+
+
+def top_logprobs(logprobs, k: int):
+    """Score centering: vLLM's candidates per generated token as ``[n, k]`` id / log-prob arrays. Every
+    row leads with the sampled token; one outside the top k makes the row k + 1 long, so rows are cut to k."""
+    ids = np.array([list(row)[:k] for row in logprobs], dtype=np.int64).reshape(-1, k)
+    log_probs = np.array([[c.logprob for c in list(row.values())[:k]] for row in logprobs], dtype=np.float32)
+    return ids, log_probs.reshape(-1, k)
 
 
 class AgentExecutorBase(ABC):
@@ -92,6 +101,7 @@ class MultiTurnAgentExecutor(AgentExecutorBase):
             rollout_log_probs = [0.0] * len(current_obs_tokens)
         else:
             rollout_log_probs = None
+        rollout_top_logprobs = []  # score centering (logprobs = k > 1): one (ids, log_probs) pair per action
 
         # Execute multiple steps of interaction
         while True:
@@ -107,8 +117,13 @@ class MultiTurnAgentExecutor(AgentExecutorBase):
                 current_obs_tokens, deepcopy(sampling_params), multi_modal_data=mm_data
             )
             action_tokens = request_output.outputs[0].token_ids
-            action_text = request_output.outputs[0].text
             is_truncated = request_output.outputs[0].finish_reason == "length"
+            # vLLM returns no text with its detokenizer off (score centering): decode the action as it
+            # does, without the token that stopped the generation.
+            action_text = request_output.outputs[0].text or hf_tokenizer.decode(
+                action_tokens[: len(action_tokens) - (request_output.outputs[0].finish_reason == "stop")],
+                skip_special_tokens=sampling_params.skip_special_tokens,
+            )
 
             # Record action range in token space
             action_start = len(current_obs_tokens)
@@ -165,6 +180,10 @@ class MultiTurnAgentExecutor(AgentExecutorBase):
                     rollout_log_probs.append(logprob[action_tokens[i]].logprob)
                 # dummy logprobs for the env feedback tokens
                 rollout_log_probs.extend([0.0] * len(feedback_tokens))
+                if sampling_params.logprobs > 1:
+                    rollout_top_logprobs.append(
+                        top_logprobs(request_output.outputs[0].logprobs, sampling_params.logprobs)
+                    )
 
             # Get sampling params from the environment step
             if step_result.get("sampling_params", None):
@@ -184,6 +203,7 @@ class MultiTurnAgentExecutor(AgentExecutorBase):
             "observation_tokens": current_obs_tokens,
             "action_ranges": action_ranges,
             "rollout_log_probs": rollout_log_probs,
+            "rollout_top_logprobs": rollout_top_logprobs,
             "truncated": is_truncated,
             "extra_logs": extra_logs,
         }
@@ -262,11 +282,14 @@ class SingleTurnAgentExecutor(AgentExecutorBase):
 
         # Calculate rollout log probs.
         rollout_log_probs = None
+        rollout_top_logprobs = []  # score centering (logprobs = k > 1): one (ids, log_probs) pair per action
         if sampling_params.logprobs is not None and generation_output.logprobs is not None:
             rollout_log_probs = [0.0] * len(prompt_token_ids)
             for token_id, logprob_dict in zip(action_token_ids, generation_output.logprobs):
                 token_logprob = logprob_dict.get(token_id)
                 rollout_log_probs.append(token_logprob.logprob if token_logprob is not None else 0.0)
+            if sampling_params.logprobs > 1:
+                rollout_top_logprobs.append(top_logprobs(generation_output.logprobs, sampling_params.logprobs))
 
         # Store the final response.
         output = {
@@ -279,6 +302,7 @@ class SingleTurnAgentExecutor(AgentExecutorBase):
             "observation_tokens": observation_token_ids,
             "action_ranges": action_ranges,
             "rollout_log_probs": rollout_log_probs,
+            "rollout_top_logprobs": rollout_top_logprobs,
             # Truncation flag (finish_reason == "length")
             "truncated": is_truncated,
             # Reward-related fields (filled by reward/agent variants).

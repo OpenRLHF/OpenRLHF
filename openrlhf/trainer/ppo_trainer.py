@@ -564,6 +564,7 @@ class PPOTrainer(BasePPOTrainer):
                     eval_generate_kwargs = self.generate_kwargs.copy()
                     eval_generate_kwargs["temperature"] = self.args.eval.temperature
                     eval_generate_kwargs["n_samples_per_prompt"] = self.args.eval.n_samples_per_prompt
+                    eval_generate_kwargs["top_logprobs"] = 0  # eval never trains
                     eval_logs = self.evaluate(global_step, **eval_generate_kwargs)
                     self.save_best_checkpoint(eval_logs, global_step, client_states)
 

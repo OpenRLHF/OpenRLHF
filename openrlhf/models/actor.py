@@ -3,6 +3,7 @@ from typing import Optional
 import torch
 import torch.distributed as dist
 import torch.nn as nn
+import torch.nn.functional as F
 from peft import LoraConfig, TaskType, get_peft_model
 from peft.tuners.lora import LoraLayer
 from transformers import AutoModelForCausalLM, AutoModelForImageTextToText, BitsAndBytesConfig
@@ -229,9 +230,11 @@ class Actor(nn.Module):
         ring_attn_group: Optional[dist.ProcessGroup] = None,
         packed_seq_lens: Optional[list[int]] = None,
         return_entropy=False,
+        top_ids: Optional[torch.Tensor] = None,
         **mm_inputs,
     ) -> torch.Tensor:
-        """Returns action log probs"""
+        """Returns action log probs. With ``top_ids`` (score centering: the sampler's top-k ids per step,
+        ``[B, S-1, k]``) the output also carries their log-probs, ``action_top_log_probs`` ``[B, A, k]``."""
         batch, seqlen = sequences.size()
         if self.packing_samples:
             sequences, position_ids, rolled_sequences, ring_attn_pad_len, indices = unpad_and_slice_tensor(
@@ -287,6 +290,21 @@ class Actor(nn.Module):
             return output
 
         log_probs = log_probs_from_logits(output["logits"], rolled_sequences)
+
+        # The top-k ids are extra targets of the same pass. They share the sampled token's normaliser,
+        # so log p_v = x_v - x_y + log p_y: one gather, no second log-softmax. The ids are padded to
+        # (B, S, k) like rolled_sequences (row t scores token t + 1) and packed in the labels' order.
+        if top_ids is not None:
+            ids = F.pad(top_ids, (0, 0, 0, 1))
+            if self.packing_samples:
+                ids = ids.flatten(0, 1)[indices].unsqueeze(0)
+            head = output["logits"].gather(-1, torch.cat([rolled_sequences.unsqueeze(-1), ids], dim=-1))
+            top_log_probs = head[..., 1:] - head[..., :1] + log_probs.unsqueeze(-1)
+            if self.packing_samples:
+                top_log_probs = gather_and_pad_tensor(
+                    top_log_probs, ring_attn_group, ring_attn_pad_len, indices, batch, seqlen
+                )
+            setattr(output, "action_top_log_probs", top_log_probs[:, :-1][:, -action_mask.shape[1] :])
 
         if self.packing_samples:
             log_probs = gather_and_pad_tensor(log_probs, ring_attn_group, ring_attn_pad_len, indices, batch, seqlen)

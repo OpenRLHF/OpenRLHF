@@ -502,6 +502,7 @@ ray job submit --address="http://127.0.0.1:8265" \
 # --algo.advantage.is_correction_mode mask                      # 越界处理：mask（ICEPOP / seq-mask-tis）| clip（TIS，仅 token 级）
 # --algo.advantage.is_correction_gating ratio                   # 门控统计量：ratio（IS 权重）| binary_kl | tv（采样 token 上的信任域）
 # --algo.advantage.is_correction_threshold 0.5 5.0              # 门控统计量的 [low, high] 区间；只给一个值表示仅上界
+# --algo.advantage.score_centering_top_k 32                     # Score centering：不需要 IS 比值的 off-policy 修正，使用 vLLM 采样分布的 top-k（单独使用，或配合 is_correction_level token）
 # --algo.kl.use_loss --algo.kl.estimator k2 --algo.kl.ref rollout  # KL loss 以 vLLM rollout logprob 为参考，而不是参考模型（REINFORCE-K）
 # --ckpt.best_metric_key eval_default_pass1                # 按评估指标保存最佳检查点（留空自动探测首个 pass1，'none' 禁用）
 # --actor.policy_loss_type gspo                             # 使用 GSPO 策略损失变体（默认为 'ppo'）

@@ -249,6 +249,7 @@ OpenRLHFは、エージェントベースの柔軟性を備えた完全なRLHF�
 - すべての学習モードでのサンプルパッキング（`--ds.packing_samples`）
 - 高速生成のためのvLLM加速（`--vllm.num_engines`）
 - TIS（vLLM 重要度サンプリング補正）/ ICEPOP：`--algo.advantage.is_correction_level token`、`--algo.advantage.is_correction_mode clip|mask`、`--algo.advantage.is_correction_threshold 0.5 5.0`（PPO のみ）
+- Score centering（IS 比を使わない off-policy 補正、vLLM サンプラーの top-k トークン上の期待スコアを方策損失から差し引く）：`--algo.advantage.score_centering_top_k 32`
 - DAPO [動的フィルタリング](./examples/scripts/train_dapo_ray_hybrid_engine.sh)（`--algo.dynamic_filtering_enable`）
   - 🎲 Dynamic Sampling：各プロンプトに対して複数の応答を生成し、報酬関数/エージェントが返す **0–1 `scores`** に基づいてフィルタリング
     - 有効化：`--algo.dynamic_filtering_enable`
