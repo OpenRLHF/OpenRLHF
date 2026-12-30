@@ -239,9 +239,10 @@ class PolicyLoss(nn.Module):
                 coef = torch.where(keep, token_is, 0.0)
                 filtered = ~keep
             loss = coef * loss
-            # Filter fraction at the unit's own granularity: per token, or per sequence.
+            # Filter fraction at the unit's own granularity: per token, or per sequence (one flag
+            # each, which the trainer averages over samples instead of tokens).
             if seq_level:
-                is_filter_ratio = filtered.float().mean()
+                is_filter_ratio = filtered.float().flatten()
             else:
                 is_filter_ratio = masked_mean(filtered.float(), action_mask, dim=None)
             vllm_kl = masked_mean(rollout_log_probs - old_log_probs, action_mask, dim=None)

@@ -108,6 +108,7 @@ def test_documented_cli_examples_use_accepted_flags(doc):
         ("cli/train_sft.py", "train_sft"),
         ("cli/train_rm.py", "train_rm"),
         ("cli/train_dpo.py", "train_dpo"),
+        ("cli/train_ppo_ray.py", "train_ppo_ray"),
         ("utils/agent.py", "train_ppo_ray"),
     ],
 )

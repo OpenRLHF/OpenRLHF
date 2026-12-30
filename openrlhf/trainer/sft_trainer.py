@@ -7,6 +7,7 @@ from tqdm import tqdm
 
 from openrlhf.models import SFTLoss
 from openrlhf.utils.distributed_sampler import DistributedSampler
+from openrlhf.utils.logging_utils import wandb_config
 from openrlhf.utils.loss_utils import iter_grad_accum_global_norm
 
 
@@ -84,7 +85,7 @@ class SFTTrainer(ABC):
                 project=strategy.args.logger.wandb.project,
                 group=strategy.args.logger.wandb.group,
                 name=strategy.args.logger.wandb.run_name,
-                config=strategy.args.__dict__,
+                config=wandb_config(strategy.args),
                 reinit=True,
             )
 
