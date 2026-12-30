@@ -76,7 +76,9 @@ class _Actor(torch.nn.Module):
     def forward(self, inputs, **kwargs):
         self.seen.extend(inputs[:, 0].tolist())
         logps = -self.model.weight * inputs[:, 1:].float()
-        return logps, SimpleNamespace(aux_loss=2 * self.model.weight)
+        if kwargs.get("return_output"):
+            return logps, SimpleNamespace(aux_loss=2 * self.model.weight)
+        return logps
 
 
 class _Strategy:
@@ -88,7 +90,7 @@ class _Strategy:
     def is_rank_0(self):
         return False
 
-    def all_reduce(self, value):
+    def all_reduce(self, value, op="mean"):
         return value
 
     def backward(self, loss, actor, optimizer):
@@ -171,6 +173,28 @@ def _reference(trainer, epochs):
         gradients.append(total / count + 2 * trainer.args.model.aux_loss_coef)
     loader.sampler.set_epoch(0)
     return gradients, seen
+
+
+@pytest.mark.parametrize("batch_size", [1, 2, 3])
+@pytest.mark.parametrize("other_rank", [False, True])
+def test_eval_loss_weights_supervised_tokens(sft_module, batch_size, other_rank):
+    trainer = _make_trainer(sft_module, lengths=[1, 3, 2], gas=1)
+    loader = DataLoader(trainer.train_dataloader.dataset, batch_size=batch_size, collate_fn=_collate, drop_last=False)
+    logged = []
+    trainer.strategy.is_rank_0 = lambda: True
+    trainer._wandb = SimpleNamespace(log=logged.append)
+    if other_rank:
+        # Another rank has three one-token samples, each with NLL 3.
+        remote_totals = iter(
+            [(3 * min(start + batch_size, 3), min(start + batch_size, 3)) for start in range(0, 3, batch_size)]
+        )
+        trainer.strategy.all_reduce = lambda values, op: values.add_(values.new_tensor(next(remote_totals)))
+
+    trainer.evaluate(loader, steps=7)
+
+    # One token with NLL 1, three with NLL 3, and two with NLL 5.
+    assert logged[0]["eval/eval gpt_loss"] == pytest.approx(29 / 9 if other_rank else 20 / 6)
+    assert trainer.model.training
 
 
 @pytest.mark.parametrize(
