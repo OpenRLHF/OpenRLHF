@@ -16,7 +16,6 @@
 # limitations under the License.
 
 # from tensordict import TensorDict
-import copy
 import heapq
 from typing import List, Tuple
 
@@ -55,9 +54,6 @@ def karmarkar_karp(seqlen_list: List[int], k_partitions: int, equal_size: bool):
             for i, (idx, seqlen) in enumerate(items):
                 self.sets[i].add(idx=idx, val=seqlen)
             self.sets = sorted(self.sets, reverse=True)
-
-        def spread(self):
-            return self.sets[0].sum - self.sets[-1].sum
 
         def get_partitions(self):
             partitions = []
@@ -130,26 +126,6 @@ def karmarkar_karp(seqlen_list: List[int], k_partitions: int, equal_size: bool):
     return partitions
 
 
-def greedy_partition(seqlen_list: List[int], k_partitions: int, equal_size: bool):
-    bias = sum(seqlen_list) + 1 if equal_size else 0
-    sorted_seqlen = [(seqlen + bias, i) for i, seqlen in enumerate(seqlen_list)]
-    partitions = [[] for _ in range(k_partitions)]
-    partition_sums = [0 for _ in range(k_partitions)]
-    for seqlen, i in sorted_seqlen:
-        min_idx = None
-        for j in range(k_partitions):
-            if min_idx is None or partition_sums[j] < partition_sums[min_idx]:
-                min_idx = j
-        partitions[min_idx].append(i)
-        partition_sums[min_idx] += seqlen
-    if equal_size:
-        for i, partition in enumerate(partitions):
-            assert len(partition) * k_partitions == len(
-                seqlen_list
-            ), f"{len(partition)} * {k_partitions} != {len(seqlen_list)}"
-    return partitions
-
-
 def get_seqlen_balanced_partitions(seqlen_list: List[int], k_partitions: int, equal_size: bool):
     """get order of seq lengths to make partitions balanced, this is
         used in balacing sum of seqlength across dp ranks and microbatches
@@ -184,51 +160,8 @@ def get_seqlen_balanced_partitions(seqlen_list: List[int], k_partitions: int, eq
     return _check_and_sort_partitions(partitions)
 
 
-def log_seqlen_unbalance(seqlen_list: List[int], partitions: List[List[int]], prefix):
-    # add some metrics of seqlen sum on dp ranks
-    k_partition = len(partitions)
-    # assert len(seqlen_list) % k_partition == 0
-    batch_size = len(seqlen_list) // k_partition
-    min_sum_seqlen = None
-    max_sum_seqlen = None
-    total_sum_seqlen = 0
-    for offset in range(0, len(seqlen_list), batch_size):
-        cur_sum_seqlen = sum(seqlen_list[offset : offset + batch_size])
-        if min_sum_seqlen is None or cur_sum_seqlen < min_sum_seqlen:
-            min_sum_seqlen = cur_sum_seqlen
-        if max_sum_seqlen is None or cur_sum_seqlen > max_sum_seqlen:
-            max_sum_seqlen = cur_sum_seqlen
-        total_sum_seqlen += cur_sum_seqlen
-
-    balanced_sum_seqlen_list = []
-    for partition in partitions:
-        cur_sum_seqlen_balanced = sum([seqlen_list[i] for i in partition])
-        balanced_sum_seqlen_list.append(cur_sum_seqlen_balanced)
-    # print("balanced_sum_seqlen_list: ", balanced_sum_seqlen_list)
-    min_sum_seqlen_balanced = min(balanced_sum_seqlen_list)
-    max_sum_seqlen_balanced = max(balanced_sum_seqlen_list)
-
-    return {
-        f"{prefix}/min": min_sum_seqlen,
-        f"{prefix}/max": max_sum_seqlen,
-        f"{prefix}/minmax_diff": max_sum_seqlen - min_sum_seqlen,
-        f"{prefix}/balanced_min": min_sum_seqlen_balanced,
-        f"{prefix}/balanced_max": max_sum_seqlen_balanced,
-        f"{prefix}/mean": total_sum_seqlen / len(partitions),
-    }
-
-
 def ceildiv(a, b):
     return -(a // -b)
-
-
-def get_reverse_idx(idx_map):
-    reverse_idx_map = copy.deepcopy(idx_map)
-
-    for i, idx in enumerate(idx_map):
-        reverse_idx_map[idx] = i
-
-    return reverse_idx_map
 
 
 def get_minimum_num_micro_batch_size(total_lengths, max_tokens_per_gpu, ring_attn_size, ds_tensor_parallel_size):
