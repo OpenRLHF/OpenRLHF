@@ -47,6 +47,14 @@ def test_grade_answer_does_not_execute_unicode_identifier_payload(tmp_path):
     assert not marker.exists()
 
 
+@pytest.mark.parametrize("given,ground_truth", [("x<=3", "3"), ("x>=3", "3"), ("x!=3", "3"), ("x <= 3", "3")])
+def test_grade_answer_keeps_the_operator_of_a_comparison(given, ground_truth):
+    # "x<=3" split at "=" leaves the two-character "x<", which is not an assignment target.
+    assert math_utils.grade_answer(given, ground_truth) is False
+    assert math_utils.grade_answer("x>=3", "x<=3") is False
+    assert math_utils.grade_answer("x = 3", "3") is True
+
+
 @pytest.mark.parametrize(
     ("given", "ground_truth"),
     [
