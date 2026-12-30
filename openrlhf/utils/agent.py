@@ -71,7 +71,7 @@ class MultiTurnAgentExecutor(AgentExecutorBase):
                 raise ValueError(
                     f"VLM prompt length ({len(current_obs_tokens)}) exceeds max_initial_length ({max_initial_length}). "
                     f"Truncating VLM prompts would break image token alignment with pixel_values. "
-                    f"Please increase --max_len or decrease --max_new_tokens."
+                    f"Please increase --data.max_len or decrease --rollout.max_new_tokens."
                 )
             logger.warning(
                 f"Initial observation length ({len(current_obs_tokens)}) exceeds max_initial_length ({max_initial_length}). "
@@ -235,7 +235,7 @@ class SingleTurnAgentExecutor(AgentExecutorBase):
                 raise ValueError(
                     f"VLM prompt length ({len(prompt_token_ids)}) exceeds max_prompt_length ({max_prompt_length}). "
                     f"Truncating VLM prompts would break image token alignment with pixel_values. "
-                    f"Please increase --max_len or decrease --max_new_tokens."
+                    f"Please increase --data.max_len or decrease --rollout.max_new_tokens."
                 )
             logger.warning(
                 f"Prompt length ({len(prompt_token_ids)}) exceeds max_prompt_length ({max_prompt_length}). "
