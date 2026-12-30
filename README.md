@@ -256,7 +256,7 @@ OpenRLHF provides a complete RLHF pipeline with agent-based flexibility:
 
 **Scalability**
 - DeepSpeed AutoTP for tensor parallelism (see `--ds.tensor_parallel_size` in training scripts)
-- [RingAttention](./examples/test_scripts/train_dpo_ring_llama.sh) for long context (`--ds.ring_attn_size`)
+- [RingAttention](./examples/scripts/train_reinforce_baseline_hybrid_engine.sh) for long context (`--ds.ring_attn_size`)
 - Multi-node training with [SLURM](./examples/scripts/train_ppo_ray_slurm.sh)
 
 **Model Support**
@@ -300,12 +300,14 @@ docker run --runtime=nvidia -it --rm --shm-size="10g" --cap-add=SYS_ADMIN \
 
 # 2. Install OpenRLHF (choose one)
 pip install openrlhf                    # Basic
-pip install openrlhf[vllm]              # + vLLM 0.34.0 (recommended)
+pip install openrlhf[vllm]              # + vLLM 0.36.0 (recommended)
 pip install openrlhf[vllm_latest]       # + Latest vLLM
 pip install openrlhf[vllm,ring,liger]   # + All optimizations
 ```
 
 FlashAttention 2 comes as a prebuilt kernel that transformers downloads from the Hugging Face Hub on first use (about 1 GB), so nothing is compiled. RingAttention, clusters without internet access, and hosts whose NVIDIA driver is older than 580 need the image built from the [Dockerfile](./dockerfile/Dockerfile) instead, `docker build -t openrlhf dockerfile`: it carries the FlashAttention 2 package itself and the CUDA forward-compatibility libraries.
+
+Qwen3.5 has linear-attention layers: `--ds.packing_samples` needs two more packages for them, `pip install flash-linear-attention causal-conv1d` (the second compiles for about 10 minutes). transformers asks for them when they are missing.
 
 **Alternative: Install from source**
 
@@ -316,7 +318,7 @@ pip install -e .
 ```
 
 > [!TIP]
-> We recommend **vLLM 0.34.0+** for best performance. See [Dockerfiles](./dockerfile/) and [Nvidia-Docker Install Script](./examples/scripts/nvidia_docker_install.sh).
+> We recommend **vLLM 0.36.0+** for best performance. See [Dockerfiles](./dockerfile/) and [Nvidia-Docker Install Script](./examples/scripts/nvidia_docker_install.sh).
 
 ### Prepare Datasets
 
@@ -505,6 +507,7 @@ ray job submit --address="http://127.0.0.1:8265" \
 # --algo.advantage.is_correction_mode mask                      # Out-of-band treatment: mask (ICEPOP / seq-mask-tis) | clip (TIS, token level only)
 # --algo.advantage.is_correction_gating ratio                   # Gated statistic: ratio (the IS weight) | binary_kl | tv (trust region on the sampled token)
 # --algo.advantage.is_correction_threshold 0.5 5.0              # [low, high] band on the gated statistic; a single value is an upper bound only
+# --algo.advantage.score_centering_top_k 32                     # Score centering: off-policy correction without an IS ratio, from the vLLM sampler's top-k (alone, or with is_correction_level token)
 # --actor.loss_agg_mode seq-mean-token-mean                     # Policy-loss aggregation: token-mean (default) | seq-mean-token-mean (every sequence weighs the same)
 # --algo.kl.use_loss --algo.kl.estimator k2 --algo.kl.ref rollout  # KL loss against the vLLM rollout logprobs instead of a reference model (REINFORCE-K)
 # --ckpt.best_metric_key eval_default_pass1                # Save best checkpoint by eval metric (empty = auto-detect first pass1, 'none' = disable)

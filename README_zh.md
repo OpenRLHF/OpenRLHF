@@ -299,12 +299,14 @@ docker run --runtime=nvidia -it --rm --shm-size="10g" --cap-add=SYS_ADMIN \
 
 # 2. 安装 OpenRLHF（选择一个）
 pip install openrlhf                    # 基础
-pip install openrlhf[vllm]              # + vLLM 0.34.0（推荐）
+pip install openrlhf[vllm]              # + vLLM 0.36.0（推荐）
 pip install openrlhf[vllm_latest]       # + 最新 vLLM
 pip install openrlhf[vllm,ring,liger]   # + 所有优化
 ```
 
 FlashAttention 2 以预编译内核的形式提供，由 transformers 在首次使用时从 Hugging Face Hub 下载（约 1 GB），无需编译。RingAttention、无法联网的集群，以及 NVIDIA 驱动低于 580 的主机，请改用 [Dockerfile](./dockerfile/Dockerfile) 构建的镜像，`docker build -t openrlhf dockerfile`：它自带 FlashAttention 2 软件包本身和 CUDA 向前兼容库。
+
+Qwen3.5 含线性注意力层：开启 `--ds.packing_samples` 时还需要两个包，`pip install flash-linear-attention causal-conv1d`（后者需编译约 10 分钟）。缺少时 transformers 会报错提示安装。
 
 **替代方案：从源码安装**
 
@@ -315,7 +317,7 @@ pip install -e .
 ```
 
 > [!TIP]
-> 我们推荐 **vLLM 0.34.0+** 以获得最佳性能。参见 [Dockerfiles](./dockerfile/) 和 [Nvidia-Docker 安装脚本](./examples/scripts/nvidia_docker_install.sh)。
+> 我们推荐 **vLLM 0.36.0+** 以获得最佳性能。参见 [Dockerfiles](./dockerfile/) 和 [Nvidia-Docker 安装脚本](./examples/scripts/nvidia_docker_install.sh)。
 
 ### 准备数据集
 
@@ -502,6 +504,7 @@ ray job submit --address="http://127.0.0.1:8265" \
 # --algo.advantage.is_correction_mode mask                      # 越界处理：mask（ICEPOP / seq-mask-tis）| clip（TIS，仅 token 级）
 # --algo.advantage.is_correction_gating ratio                   # 门控统计量：ratio（IS 权重）| binary_kl | tv（采样 token 上的信任域）
 # --algo.advantage.is_correction_threshold 0.5 5.0              # 门控统计量的 [low, high] 区间；只给一个值表示仅上界
+# --algo.advantage.score_centering_top_k 32                     # Score centering：不需要 IS 比值的 off-policy 修正，使用 vLLM 采样分布的 top-k（单独使用，或配合 is_correction_level token）
 # --algo.kl.use_loss --algo.kl.estimator k2 --algo.kl.ref rollout  # KL loss 以 vLLM rollout logprob 为参考，而不是参考模型（REINFORCE-K）
 # --ckpt.best_metric_key eval_default_pass1                # 按评估指标保存最佳检查点（留空自动探测首个 pass1，'none' 禁用）
 # --actor.policy_loss_type gspo                             # 使用 GSPO 策略损失变体（默认为 'ppo'）
