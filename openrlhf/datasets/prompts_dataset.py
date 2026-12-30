@@ -23,17 +23,21 @@ def _str_to_content_list(text: str):
     return content
 
 
-def preprocess_data(data, input_template=None, input_key="input", label_key=None, apply_chat_template=None) -> str:
+def preprocess_data(
+    data, input_template=None, input_key="input", label_key=None, apply_chat_template=None, image_key="images"
+) -> str:
     if apply_chat_template:
+        # Without images, "<image>" is ordinary text, and text-only chat templates expect a string.
+        to_content = _str_to_content_list if data.get(image_key) else str
         chat = data[input_key]
         if isinstance(chat, str):
-            chat = [{"role": "user", "content": _str_to_content_list(chat)}]
+            chat = [{"role": "user", "content": to_content(chat)}]
         elif isinstance(chat, list):
             # Deep copy to avoid mutating the original dataset entries.
             chat = copy.deepcopy(chat)
             for msg in chat:
                 if isinstance(msg.get("content"), str):
-                    msg["content"] = _str_to_content_list(msg["content"])
+                    msg["content"] = to_content(msg["content"])
         prompt = apply_chat_template(chat, tokenize=False, add_generation_prompt=True)
     else:
         prompt = data[input_key]
@@ -82,7 +86,9 @@ class PromptDataset(Dataset):
         self.images = []
         self.datasources = []
         for data in tqdm(dataset, desc="Preprocessing data", disable=not self.strategy.is_rank_0()):
-            prompt, label = preprocess_data(data, input_template, input_key, label_key, apply_chat_template)
+            prompt, label = preprocess_data(
+                data, input_template, input_key, label_key, apply_chat_template, self.image_key
+            )
             self.prompts.append(prompt)
             self.labels.append(label)
             self.images.append(data.get(self.image_key, None))
