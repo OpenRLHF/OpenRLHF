@@ -96,14 +96,5 @@ class PromptDataset(Dataset):
         return self.datasources[idx], self.prompts[idx], self.labels[idx], self.images[idx]
 
     def collate_fn(self, item_list):
-        datasources = []
-        prompts = []
-        labels = []
-        images = []
-        for datasource, prompt, label, img in item_list:
-            datasources.append(datasource)
-            prompts.append(prompt)
-            labels.append(label)
-            images.append(img)
-
+        datasources, prompts, labels, images = map(list, zip(*item_list))
         return datasources, prompts, labels, images

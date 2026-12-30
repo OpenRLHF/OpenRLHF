@@ -12,8 +12,9 @@ def preprocess_data(data, input_template=None, input_key="input", output_key=Non
             prompt_message = data[input_key]
             response_message = data[output_key]
 
-            if isinstance(prompt_message, str) and isinstance(response_message, str):
+            if isinstance(prompt_message, str):
                 prompt_message = [{"role": "user", "content": prompt_message}]
+            if isinstance(response_message, str):
                 response_message = [{"role": "assistant", "content": response_message}]
 
             prompt = apply_chat_template(prompt_message, tokenize=False, add_generation_prompt=True)
@@ -211,18 +212,12 @@ class SFTDataset(Dataset):
             response_ranges = self.response_ranges[idx]
             for start_idx, end_idx in response_ranges:
                 loss_mask[0, start_idx - 1 : end_idx] = 1
+            # The last range can reach the terminal logit when the text is truncated or its trailing "\n" is stripped.
+            loss_mask[:, -1:] = 0
         return loss_mask
 
     def collate_fn(self, item_list):
-        input_ids = []
-        attention_masks = []
-        loss_masks = []
-
-        for input_id, attention_mask, loss_mask in item_list:
-            input_ids.append(input_id)
-            attention_masks.append(attention_mask)
-            loss_masks.append(loss_mask)
-
+        input_ids, attention_masks, loss_masks = map(list, zip(*item_list))
         input_ids = zero_pad_sequences(input_ids, "right", self.tokenizer.pad_token_id)
         attention_masks = zero_pad_sequences(attention_masks, "right")
         loss_masks = zero_pad_sequences(loss_masks, "right")

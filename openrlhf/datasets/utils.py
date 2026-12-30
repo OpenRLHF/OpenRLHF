@@ -1,6 +1,6 @@
 import os
 
-from datasets import Dataset, interleave_datasets, load_dataset, load_from_disk
+from datasets import Dataset, concatenate_datasets, interleave_datasets, load_dataset, load_from_disk
 
 
 def exist_and_not_none(d, key):
@@ -12,7 +12,7 @@ def blending_datasets(
     probabilities=None,
     strategy=None,
     seed=42,
-    max_count=1e8,
+    max_count=int(1e8),
     stopping_strategy="all_exhausted",
     dataset_split="train",
 ):
@@ -32,7 +32,7 @@ def blending_datasets(
         assert len(probabilities) == len(datasets)
 
     data_list = []
-    for i, dataset in enumerate(datasets):
+    for dataset in datasets:
         dataset = dataset.strip()
         strategy.print(f"dataset: {dataset}")
 
@@ -52,7 +52,8 @@ def blending_datasets(
             ext = ext.lower().strip(".")
             if ext == "jsonl":
                 ext = "json"
-            data = load_dataset(ext, data_files=dataset)
+            # A single file is already the dataset, regardless of the CLI split name.
+            data = load_dataset(ext, data_files=dataset, split="train")
             strategy.print(f"loaded {dataset} with data_files={dataset}")
         # local dataset saved with `datasets.Dataset.save_to_disk`
         elif os.path.isdir(dataset):
@@ -74,19 +75,21 @@ def blending_datasets(
             strategy.print(f"loaded {dataset} from files")
 
         # Select dataset
-        if dataset_split and not isinstance(data, Dataset) and dataset_split in data:
+        if not isinstance(data, Dataset):
+            if dataset_split not in data:
+                available_splits = ", ".join(sorted(data))
+                raise ValueError(
+                    f"Dataset {dataset!r} does not contain split {dataset_split!r}. "
+                    f"Available splits: {available_splits}."
+                )
             data = data[dataset_split]
         data = data.select(range(min(max_count, len(data))))
         data_list.append(data)
 
-    # merge datasets
-    if strategy.is_rank_0():
-        print(data_list)
+    strategy.print(data_list)
 
     # If probabilities is None, concatenate datasets directly
     if probabilities is None:
-        from datasets import concatenate_datasets
-
         dataset = concatenate_datasets(data_list)
     else:
         dataset = interleave_datasets(

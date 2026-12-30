@@ -22,7 +22,7 @@ from torchdata.stateful_dataloader import StatefulDataLoader
 from transformers.trainer import get_scheduler
 
 from openrlhf.models import Actor
-from openrlhf.models.ring_attn_utils import get_ring_attn_group, set_ring_attn_group
+from openrlhf.models.ring_attn_utils import get_ring_attn_group, set_ring_attn_group, substitute_hf_flash_attn
 from openrlhf.utils.distributed_sampler import DistributedSampler
 from openrlhf.utils.distributed_util import torch_dist_barrier_and_cuda_sync
 
@@ -78,6 +78,7 @@ class DeepspeedStrategy(ABC):
             assert self.param_dtype == "bf16", "BF16 is required for tensor parallel training"
 
         self.time_steps = defaultdict(int)
+        self.ema_fp32 = {}  # EMA parameter -> its running average in fp32
 
     def setup_distributed(self, timeout=timedelta(minutes=60)) -> None:
         if self.full_determinism:
@@ -124,11 +125,6 @@ class DeepspeedStrategy(ABC):
         group = ds_device_mesh["sp"].get_group()
         self.ring_attn_rank = dist.get_rank(group=group)
         set_ring_attn_group(group)
-
-        from openrlhf.models.ring_attn_utils import patch_transformers_for_ring_flash_attn
-
-        patch_transformers_for_ring_flash_attn()
-        from ring_flash_attn import substitute_hf_flash_attn
 
         self.ring_head_stride = getattr(self.args.ds, "ring_attn_head_stride", 1)
         substitute_hf_flash_attn(self.ring_attn_group, self.ring_head_stride)
@@ -507,8 +503,13 @@ class DeepspeedStrategy(ABC):
                 for param, param_ema in zip(model.parameters(), model_ema.parameters()):
                     if param.requires_grad:
                         if self.stage != 3:
-                            data = param.data.to(device)
-                            param_ema.data.copy_((1 - beta) * data + beta * param_ema.data)
+                            # A bf16/fp16 EMA loses most of each step to rounding, so the
+                            # average is kept in fp32 and the EMA model stores its rounding.
+                            if param_ema not in self.ema_fp32:
+                                self.ema_fp32[param_ema] = param_ema.data.to(device, torch.float32)
+                            average = self.ema_fp32[param_ema]
+                            average.mul_(beta).add_(param.data.to(device, torch.float32), alpha=1 - beta)
+                            param_ema.data.copy_(average)
                         else:
                             # TODO: use prefiltering for efficiency
                             params_to_fetch = _z3_params_to_fetch([param, param_ema])
@@ -585,6 +586,13 @@ class DeepspeedStrategy(ABC):
             # save config
             output_config_file = os.path.join(output_dir, "config.json")
             model_to_save.config.to_json_file(output_config_file)
+            # A vision-language checkpoint also needs its processor to load on its own. It goes
+            # first, so the tokenizer files that end up in the checkpoint are the ones training used.
+            if hasattr(model_to_save.config, "vision_config") and not hasattr(tokenizer, "image_processor"):
+                processor = transformers.AutoProcessor.from_pretrained(
+                    model_to_save.config.name_or_path, trust_remote_code=True
+                )
+                processor.save_pretrained(output_dir)
             # save tokenizer
             tokenizer.save_pretrained(output_dir)
 

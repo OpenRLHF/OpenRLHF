@@ -3,12 +3,13 @@ from typing import Optional
 import torch
 import torch.distributed as dist
 import torch.nn as nn
+import torch.nn.functional as F
 from peft import LoraConfig, TaskType, get_peft_model
 from peft.tuners.lora import LoraLayer
 from transformers import AutoModelForCausalLM, AutoModelForImageTextToText, BitsAndBytesConfig
 from transformers.integrations.deepspeed import HfDeepSpeedConfig
 
-from .ring_attn_utils import gather_and_pad_tensor, unpad_and_slice_tensor
+from .ring_attn_utils import gather_and_pad_tensor, packed_sequence_kwargs, unpad_and_slice_tensor
 from .utils import compute_entropy, log_probs_from_logits, set_z3_leaf_modules
 
 
@@ -209,13 +210,11 @@ class Actor(nn.Module):
             # https://github.com/huggingface/transformers/issues/26877
             # Use `model.generate(use_cache=True)` instead.`
             self.model.config.use_cache = False
-
-            # Cache config before DeepSpeed wrapping (DS engine may expose .config as dict)
-            if self.is_vlm:
-                self._vlm_config = self.model.config
-
         else:
             self.model = pretrain_or_model
+
+        # Cache config before DeepSpeed wrapping (DS engine may expose .config as dict)
+        self.config = getattr(self.model, "config", None)
 
     def forward(
         self,
@@ -228,11 +227,14 @@ class Actor(nn.Module):
         ring_attn_group: Optional[dist.ProcessGroup] = None,
         packed_seq_lens: Optional[list[int]] = None,
         return_entropy=False,
+        top_ids: Optional[torch.Tensor] = None,
         **mm_inputs,
     ) -> torch.Tensor:
-        """Returns action log probs"""
+        """Returns action log probs. With ``top_ids`` (score centering: the sampler's top-k ids per step,
+        ``[B, S-1, k]``) the output also carries their log-probs, ``action_top_log_probs`` ``[B, A, k]``."""
         batch, seqlen = sequences.size()
         if self.packing_samples:
+            mm_inputs.update(packed_sequence_kwargs(self.config, attention_mask, ring_attn_group))
             sequences, position_ids, rolled_sequences, ring_attn_pad_len, indices = unpad_and_slice_tensor(
                 sequences, attention_mask, ring_attn_group
             )
@@ -250,7 +252,7 @@ class Actor(nn.Module):
                 # the full sequence including the response.  The processor only
                 # produced this for the prompt.
                 if mm_inputs:
-                    cfg = self._vlm_config
+                    cfg = self.config
                     token_type_ids = (sequences == cfg.image_token_id).to(torch.int32)
                     if getattr(cfg, "video_token_id", None) is not None:
                         token_type_ids[sequences == cfg.video_token_id] = 2
@@ -286,6 +288,21 @@ class Actor(nn.Module):
             return output
 
         log_probs = log_probs_from_logits(output["logits"], rolled_sequences)
+
+        # The top-k ids are extra targets of the same pass. They share the sampled token's normaliser,
+        # so log p_v = x_v - x_y + log p_y: one gather, no second log-softmax. The ids are padded to
+        # (B, S, k) like rolled_sequences (row t scores token t + 1) and packed in the labels' order.
+        if top_ids is not None:
+            ids = F.pad(top_ids, (0, 0, 0, 1))
+            if self.packing_samples:
+                ids = ids.flatten(0, 1)[indices].unsqueeze(0)
+            head = output["logits"].gather(-1, torch.cat([rolled_sequences.unsqueeze(-1), ids], dim=-1))
+            top_log_probs = head[..., 1:] - head[..., :1] + log_probs.unsqueeze(-1)
+            if self.packing_samples:
+                top_log_probs = gather_and_pad_tensor(
+                    top_log_probs, ring_attn_group, ring_attn_pad_len, indices, batch, seqlen
+                )
+            setattr(output, "action_top_log_probs", top_log_probs[:, :-1][:, -action_mask.shape[1] :])
 
         if self.packing_samples:
             log_probs = gather_and_pad_tensor(log_probs, ring_attn_group, ring_attn_pad_len, indices, batch, seqlen)

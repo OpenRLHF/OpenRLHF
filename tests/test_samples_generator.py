@@ -136,3 +136,33 @@ def test_dynamic_filtering_preserves_terminal_accepted_rollouts(samples_generato
     assert prompts_consumed == 3
     assert exhausted is True
     assert fake_ray.cancelled == []
+
+
+def test_dynamic_filtering_pass_rate_divides_by_n_samples_per_prompt(samples_generator_module):
+    """filter_pass_rate must normalize by prompts_consumed * n_samples_per_prompt (0..100%)."""
+    module, _ = samples_generator_module
+    args = SimpleNamespace(
+        rollout=SimpleNamespace(batch_size=2, n_samples_per_prompt=8, vllm_generate_batch_size=2),
+        algo=SimpleNamespace(dynamic_filtering_enable=True),
+        vllm=SimpleNamespace(enable_sleep=False),
+    )
+    loader = MagicMock()
+    loader.__iter__.side_effect = lambda: iter([])
+    generator = module.SamplesGenerator(SimpleNamespace(args=args), loader, None, None, [])
+    generator._dataloader_iter = iter([None])
+    generator._sample_buffer = []
+    # 4 prompts consumed * 8 samples/prompt = 32 samples; 16 accepted (2 prompts) -> 50.0%
+    generator._generate_vllm = lambda **kw: ([object()] * 16, 4, False)
+
+    samples, filter_pass_rate, prompts_consumed, exhausted = generator.generate_samples()
+    assert len(samples) == 16
+    assert prompts_consumed == 4
+    assert exhausted is False
+    assert filter_pass_rate == pytest.approx(50.0)
+
+    # Override n_samples_per_prompt via generate_kwargs (matching _dispatch_prompts_to_vllm)
+    generator._dataloader_iter = iter([None])
+    generator._sample_buffer = []
+    generator._generate_vllm = lambda **kw: ([object()] * 8, 4, False)
+    _, filter_pass_rate_override, _, _ = generator.generate_samples(n_samples_per_prompt=4)
+    assert filter_pass_rate_override == pytest.approx(50.0)

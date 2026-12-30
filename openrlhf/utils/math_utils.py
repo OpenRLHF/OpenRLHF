@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 import signal
 import threading
+from decimal import Decimal
+from math import isfinite
 
 import sympy
 from pylatexenc import latex2text
@@ -96,19 +98,20 @@ def _strip_string(string: str) -> str:
     string = string.replace("\\right", "")
     string = string.replace("^{\\circ}", "")
     string = string.replace("^\\circ", "")
+    string = string.replace("°", "")
     string = string.replace("\\$", "")
     string = _remove_right_units(string)
     string = string.replace("\\%", "")
-    string = string.replace("\%", "")
     string = string.replace(" .", " 0.")
     string = string.replace("{.", "{0.")
     if len(string) == 0:
         return string
     if string[0] == ".":
         string = "0" + string
-    if len(string.split("=")) == 2:
-        if len(string.split("=")[0]) <= 2:
-            string = string.split("=")[1]
+    # Drop a short leading assignment such as "k = ", but keep a comparison such as "x<=3".
+    parts = string.split("=")
+    if len(parts) == 2 and len(parts[0]) <= 2 and not parts[0].rstrip().endswith(("<", ">", "!", "/")):
+        string = parts[1]
     string = _fix_sqrt(string)
     string = string.replace(" ", "")
     string = _fix_fracs(string)
@@ -153,48 +156,24 @@ def _parse_latex(expr: str) -> str:
     return expr.strip()
 
 
-def _is_float(num: str) -> bool:
-    try:
-        float(num)
-        return True
-    except Exception:
-        return False
-
-
-def _is_int(value: float) -> bool:
-    try:
-        return abs(value - int(round(value))) <= 1e-7
-    except Exception:
-        return False
-
-
 def _is_frac(expr: str) -> bool:
     return bool(re.search(r"^-?[0-9]+.?/0*[1-9][0-9]*.?$", expr))
 
 
 def _strip_properly_formatted_commas(expr: str) -> str:
-    pattern = re.compile(r"(\d)(,)(\d\d\d)($|\D)")
-    while True:
-        next_expr = pattern.sub(r"\1\3\4", expr)
-        if next_expr == expr:
-            break
-        expr = next_expr
-    return next_expr
+    return re.sub(r"(?<=\d),(?=\d{3}(?:$|\D))", "", expr)
 
 
 def _str_is_int(value: str) -> bool:
     try:
-        value = _strip_properly_formatted_commas(value)
-        value = float(value)
-        return abs(value - int(round(value))) <= 1e-7
+        value = Decimal(_strip_properly_formatted_commas(value))
+        return isfinite(value) and abs(value - value.to_integral_value()) <= Decimal("1e-7")
     except Exception:
         return False
 
 
 def _str_to_int(value: str) -> int:
-    value = value.replace(",", "")
-    value = float(value)
-    return int(value)
+    return int(Decimal(value.replace(",", "")).to_integral_value())
 
 
 def _inject_implicit_mixed_number(step: str) -> str:
@@ -237,11 +216,12 @@ def _normalize(expr: str | None) -> str | None:
     ]:
         expr = re.sub(f"{unit}(es)?(s)? *(\\^[0-9]+)?", "", expr)
     expr = re.sub(r"\^ *\\circ", "", expr)
+    expr = expr.replace("°", "")
     if len(expr) > 0 and expr[0] == "{" and expr[-1] == "}":
         expr = expr[1:-1]
     expr = re.sub(r",\\! *", "", expr)
-    if _is_float(expr) and _is_int(float(expr)):
-        expr = str(int(round(float(expr))))
+    if _str_is_int(expr):
+        expr = str(_str_to_int(expr))
     if "\\" in expr:
         try:
             expr = _parse_latex(expr)
@@ -259,7 +239,16 @@ def _normalize(expr: str | None) -> str | None:
 
 
 BAD_SUBSTRINGS = ["^{", "^("]
-BAD_REGEXES = [r"\^[0-9]+\^", r"\^[0-9][0-9]+"]
+# sympy computes exact numbers and has no time bound: a value with millions of digits takes minutes
+# or never returns. Such an expression is not evaluated, and the answer compares as not equal.
+BAD_REGEXES = [
+    r"\^[0-9][0-9]+",  # a caret exponent of two digits or more
+    r"(\^|\*\*)[-+]*[0-9]+!*(\^|\*\*)",  # a tower of powers, in caret or Python notation
+    r"(\^|\*\*|[0-9]e)[-+]*[0-9]{3}",  # a signed, Python or float exponent of three digits or more
+    r"[0-9]{6}!",  # the factorial of a number of six digits or more,
+    r"[!^*][^()a-z!^*]*\)+!",  # of a factorial, of a power or of a product
+    r"[0-9]{1000}",  # a number of a thousand digits or more
+]
 TUPLE_CHARS = "()[]"
 
 
@@ -286,6 +275,11 @@ def are_equal_under_sympy(ground_truth_normalized: str, given_normalized: str, t
     are_equal = False
     try:
         expr = f"({ground_truth_normalized})-({given_normalized})"
+        # parse_expr evaluates expressions. Reject non-ASCII lookalike
+        # identifiers and attribute/string/subscript syntax; the letter-count
+        # guard misses Unicode identifiers that normalize into Python names.
+        if not expr.isascii() or re.search(r"[\[\]'\"_]|\.(?!\d)", expr):
+            return False
         if should_allow_eval(expr):
             sympy_diff = _sympy_parse(expr)
 
@@ -353,7 +347,7 @@ def last_boxed_only_string(string: str) -> str | None:
 
 
 def remove_boxed(value: str) -> str | None:
-    left = "\\boxed{"
+    left = "\\fbox{" if value.startswith("\\fbox") else "\\boxed{"
     try:
         assert value[: len(left)] == left
         assert value[-1] == "}"
