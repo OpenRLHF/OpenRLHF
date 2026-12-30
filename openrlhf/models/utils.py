@@ -203,16 +203,6 @@ def masked_mean(tensor: torch.Tensor, mask: Optional[torch.Tensor], dim: int = N
     return (tensor * mask).sum(dim=dim) / count.masked_fill(count == 0, 1)
 
 
-def masked_normalize(tensor: torch.Tensor, mask: torch.Tensor, dim: int = 1, eps: float = 1e-8) -> torch.Tensor:
-    # keepdim=True so the per-row mean/var broadcast back over `dim` correctly; masked_mean
-    # reduces `dim` without keepdim, so using it here would broadcast along the wrong axis.
-    mask_sum = mask.sum(dim=dim, keepdim=True).clamp(min=1)
-    mean = (tensor * mask).sum(dim=dim, keepdim=True) / mask_sum
-    mean_centered = (tensor - mean) * mask
-    var = (mean_centered**2).sum(dim=dim, keepdim=True) / mask_sum
-    return mean_centered * var.clamp(min=eps).rsqrt()
-
-
 @torch.compile
 def compute_entropy(logits: torch.Tensor):
     pd = torch.nn.functional.softmax(logits, dim=-1)

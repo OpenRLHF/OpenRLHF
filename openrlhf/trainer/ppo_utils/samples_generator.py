@@ -120,7 +120,8 @@ class SamplesGenerator:
                 batch_vllm_engine_call(self.vllm_engines, "sleep")
 
             if self.args.algo.dynamic_filtering_enable and prompts_consumed:
-                filter_pass_rate = len(experiences) / prompts_consumed * 100
+                n_samples = generate_kwargs.get("n_samples_per_prompt", self.args.rollout.n_samples_per_prompt)
+                filter_pass_rate = len(experiences) / (prompts_consumed * n_samples) * 100
 
             self._sample_buffer.extend(experiences)
 
@@ -196,7 +197,8 @@ class SamplesGenerator:
         self, prompts: List[str], labels: List[str], *, images: List = None, **generate_kwargs
     ) -> List:
         """Send prompts to rollout executors and return Ray object refs."""
-        # The IS correction and the rollout KL both read the sampled tokens' log-probs from vLLM.
+        # The IS correction and the rollout KL both read the sampled tokens' log-probs from vLLM;
+        # score centering reads the sampler's top-k (top_logprobs, training rollouts only).
         need_logprobs = self.args.algo.advantage.is_correction_level != "off" or self.args.algo.kl.ref == "rollout"
         sampling_params = SamplingParams(
             temperature=generate_kwargs.get("temperature", 1.0),
@@ -205,7 +207,9 @@ class SamplesGenerator:
             max_tokens=generate_kwargs.get("max_new_tokens"),  # None = dynamic per-prompt
             min_tokens=generate_kwargs.get("min_new_tokens", 1),
             skip_special_tokens=generate_kwargs.get("skip_special_tokens", False),
-            logprobs=1 if need_logprobs else None,
+            logprobs=generate_kwargs.get("top_logprobs") or (1 if need_logprobs else None),
+            # vLLM's detokenizer would decode all k candidates of every token: the executor decodes the action.
+            detokenize=not generate_kwargs.get("top_logprobs"),
         )
         truncate_length = generate_kwargs.get("max_len", 2048)
         n_samples = generate_kwargs.get("n_samples_per_prompt", self.args.rollout.n_samples_per_prompt)
@@ -270,9 +274,20 @@ class SamplesGenerator:
         else:
             rollout_log_probs = None
 
+        # Score centering: scatter each action's top-k onto the token axis (zeros elsewhere), then shift
+        # to the step axis like rollout_log_probs and store sequence-last (1, k, A).
+        rollout_top_ids = rollout_top_log_probs = None
+        if response.get("rollout_top_logprobs"):
+            k = response["rollout_top_logprobs"][0][0].shape[1]
+            top_ids = torch.zeros(len(tokenized_observation), k, dtype=torch.long)
+            top_log_probs = torch.zeros(len(tokenized_observation), k)
+            for (start, end), (ids, log_probs) in zip(tokenized_ranges, response["rollout_top_logprobs"]):
+                top_ids[start:end], top_log_probs[start:end] = torch.from_numpy(ids), torch.from_numpy(log_probs)
+            rollout_top_ids = top_ids[1:truncate_length].T.unsqueeze(0)
+            rollout_top_log_probs = top_log_probs[1:truncate_length].T.unsqueeze(0)
+
         # Collect simple stats about lengths and clipping.
-        ones_indices = torch.where(action_mask)[0]
-        response_length = (ones_indices[-1] - ones_indices[0] + 1).item() if len(ones_indices) else 0
+        response_length = int(action_mask.sum())  # generated tokens: not the feedback between turns
         total_length = attention_mask.float().sum()
         is_clipped = total_length >= truncate_length
 
@@ -299,6 +314,8 @@ class SamplesGenerator:
             attention_mask=attention_mask.unsqueeze(0),
             action_mask=action_mask.unsqueeze(0),
             rollout_log_probs=rollout_log_probs.unsqueeze(0) if rollout_log_probs is not None else None,
+            rollout_top_ids=rollout_top_ids,
+            rollout_top_log_probs=rollout_top_log_probs,
             prompts=[response["prompt"]],
             labels=[response["label"]],
             images=[response.get("images")],

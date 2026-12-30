@@ -285,6 +285,20 @@ def test_reinforce_discount_skips_non_action_observation_tokens(maker_module, ga
     torch.testing.assert_close(returns * action_mask, expected)
 
 
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_undiscounted_returns_are_the_fp32_suffix_sum_of_the_action_rewards(maker_module, dtype):
+    maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
+    rewards = torch.tensor([[1.0, 1.0, 5.0, 1.0, 256.0]], dtype=dtype)
+    action_mask = torch.tensor([[True, True, False, True, True]])
+
+    returns = maker.get_cumulative_returns(rewards, action_mask, 1.0)
+
+    # bf16 holds only even integers above 256: a sum accumulated in bf16 would stay at 256.
+    expected = torch.tensor([[259.0, 258.0, 257.0, 257.0, 256.0]]).to(dtype)
+    assert returns.dtype == dtype
+    torch.testing.assert_close(returns, expected, rtol=0, atol=0)
+
+
 def test_reinforce_mask_none_keeps_position_discount(maker_module):
     maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
     rewards = torch.tensor([[0.2, 0.0, 1.0]])
