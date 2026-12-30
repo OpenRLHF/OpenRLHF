@@ -37,3 +37,11 @@ def test_run_config_carries_the_arguments_without_the_api_key(wandb):
     assert "secret-api-key" not in repr(config)
     assert config["actor"].lr == 1e-6
     assert args.logger.wandb.key == "secret-api-key"  # the caller's arguments are untouched
+
+
+def test_eval_charts_step_on_the_metric_log_eval_writes(wandb):
+    logger = logging_utils.WandbLogger(_args())
+    logger.log_eval(7, {"pass1": 0.5})
+
+    wandb.define_metric.assert_any_call("eval/*", step_metric="eval/global_step", step_sync=True)
+    assert wandb.log.call_args.args[0] == {"eval/pass1": 0.5, "eval/global_step": 7}
