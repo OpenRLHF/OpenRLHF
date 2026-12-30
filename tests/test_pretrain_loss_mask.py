@@ -10,7 +10,7 @@ import pytest
 import torch
 import torch.nn.functional as F
 from datasets import Dataset
-from tokenizers import Tokenizer, models, pre_tokenizers
+from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 from transformers import PreTrainedTokenizerFast
 
 
@@ -97,6 +97,27 @@ def test_ordinary_sft_and_multiturn_masks_stay_unchanged(modules):
     dataset.multiturn = True
     dataset.response_ranges = [[(2, 2), (4, 4)]]
     assert dataset.get_loss_mask(ids, 0).tolist() == [[0, 1, 0, 1, 0]]
+
+
+def test_sft_trains_the_first_response_token_after_a_prompt_ending_in_a_space(modules):
+    # Byte-level BPE, like Llama 3 and Qwen: "Assistant: " + "Paris" together contain the single token " Paris".
+    backend = Tokenizer(models.BPE())
+    backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+    backend.decoder = decoders.ByteLevel()
+    backend.train_from_iterator(["Assistant: Paris"] * 2, trainers.BpeTrainer(special_tokens=["[EOS]"]))
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, eos_token="[EOS]", pad_token="[EOS]")
+    dataset = modules["datasets.sft_dataset"].SFTDataset(
+        Dataset.from_dict({"question": ["Assistant"], "response": ["Paris"]}),
+        tokenizer,
+        64,
+        SimpleNamespace(args=SimpleNamespace(data=SimpleNamespace(input_key="question", output_key="response"))),
+        input_template="{}: ",
+        num_processors=None,
+    )
+    ids, _, mask = dataset[0]
+    prompt_ids = tokenizer("Assistant: ", add_special_tokens=False)["input_ids"]
+    assert ids[0, : len(prompt_ids)].tolist() == prompt_ids
+    assert tokenizer.decode(ids[0, 1:][mask[0, :-1].bool()]) == "Paris [EOS]"
 
 
 @pytest.mark.parametrize("max_length,long_targets", [(16, ["b", "c", "d", "[EOS]"]), (8, ["b", "c", "[EOS]"])])

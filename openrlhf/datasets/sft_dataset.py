@@ -179,16 +179,14 @@ class SFTDataset(Dataset):
         else:
             text = prompt
 
-        input_token = self.tokenizer(
-            text,
-            max_length=self.max_length,
-            padding=False,
-            truncation=True,
-            return_tensors="pt",
-            add_special_tokens=False,
-        )
-        input_ids = input_token["input_ids"]
-        attention_mask = input_token["attention_mask"]
+        # Generation starts from the prompt's own tokens. If the response changes them, e.g. "Assistant: "
+        # merges into " Paris", tokenize it apart, or the loss mask skips the first response token.
+        prompt_ids = [] if self.pretrain_mode else self.tokenizer(prompt, add_special_tokens=False)["input_ids"]
+        token_ids = self.tokenizer(text, add_special_tokens=False)["input_ids"]
+        if token_ids[: len(prompt_ids)] != prompt_ids:
+            token_ids = prompt_ids + self.tokenizer(text[len(prompt) :], add_special_tokens=False)["input_ids"]
+        input_ids = torch.tensor([token_ids[: self.max_length]], dtype=torch.long)
+        attention_mask = torch.ones_like(input_ids)
         loss_mask = self.get_loss_mask(input_ids, idx)
 
         if not self.pretrain_mode:
