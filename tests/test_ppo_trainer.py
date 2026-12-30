@@ -176,3 +176,23 @@ def test_restore_checkpoint_metric_compatibility(ppo_module, state, best, latest
     trainer.restore_best_checkpoint_state(state)
     assert trainer.best_eval_metric_value == best
     assert trainer._latest_eval_metric_value == latest
+
+
+@pytest.mark.parametrize("critic_tag", ["global_step3", "global_step2"])
+def test_resume_requires_actor_and_critic_on_the_same_checkpoint(ppo_module, tmp_path, critic_tag):
+    """A job killed mid-save leaves the two `latest` files naming different steps."""
+    for name, tag in (("_actor", "global_step3"), ("_critic", critic_tag)):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "latest").write_text(tag)
+    states = {"global_step": 3}
+    trainer = SimpleNamespace(
+        args=SimpleNamespace(ckpt=SimpleNamespace(path=str(tmp_path), load_enable=True)),
+        actor_model_group=SimpleNamespace(async_run_method=lambda **_: [states]),
+        critic_model_group=object(),
+    )
+
+    if critic_tag == "global_step3":
+        assert ppo_module.BasePPOTrainer.init_checkpoint_states(trainer) == states
+    else:
+        with pytest.raises(RuntimeError, match="critic latest=global_step2"):
+            ppo_module.BasePPOTrainer.init_checkpoint_states(trainer)

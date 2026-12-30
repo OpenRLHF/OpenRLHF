@@ -2,6 +2,7 @@ import os
 import time
 from abc import ABC
 from datetime import timedelta
+from pathlib import Path
 from typing import Dict, Tuple
 
 import ray
@@ -433,6 +434,16 @@ class BasePPOTrainer(ABC):
     def init_checkpoint_states(self) -> Dict:
         ckpt_path = os.path.join(self.args.ckpt.path, "_actor")
         if self.args.ckpt.load_enable and os.path.exists(ckpt_path):
+            # Each DeepSpeed engine writes its own `latest`, so a job killed
+            # mid-save leaves them apart and each model loads a different step.
+            critic_latest = os.path.join(self.args.ckpt.path, "_critic", "latest")
+            if self.critic_model_group is not None and os.path.exists(critic_latest):
+                tags = [Path(p).read_text().strip() for p in (os.path.join(ckpt_path, "latest"), critic_latest)]
+                if tags[0] != tags[1]:
+                    raise RuntimeError(
+                        f"Actor and critic checkpoints differ in {self.args.ckpt.path}: actor latest={tags[0]}, "
+                        f"critic latest={tags[1]}. Set both `latest` files to a tag that both directories have."
+                    )
             checkpoint_states = ray.get(self.actor_model_group.async_run_method(method_name="get_checkpoint_states"))[
                 0
             ]
