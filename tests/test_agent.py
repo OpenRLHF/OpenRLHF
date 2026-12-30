@@ -147,6 +147,7 @@ def test_multiturn_truncation_reaches_reward_penalty(agent_modules, finish_reaso
     experience = generator._process_response_into_experience(response, max_len=64)
     assert experience.truncated.item() is expected_truncated
     assert experience.sequences.shape[1] <= 64
+    assert experience.response_length.item() == experience.action_mask.sum().item()  # feedback is not a response
     if with_logprobs:
         assert experience.rollout_log_probs.shape == experience.action_mask.shape
 

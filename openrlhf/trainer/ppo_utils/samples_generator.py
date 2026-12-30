@@ -272,8 +272,7 @@ class SamplesGenerator:
             rollout_log_probs = None
 
         # Collect simple stats about lengths and clipping.
-        ones_indices = torch.where(action_mask)[0]
-        response_length = (ones_indices[-1] - ones_indices[0] + 1).item() if len(ones_indices) else 0
+        response_length = int(action_mask.sum())  # generated tokens: not the feedback between turns
         total_length = attention_mask.float().sum()
         is_clipped = total_length >= truncate_length
 
