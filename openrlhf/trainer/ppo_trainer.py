@@ -230,11 +230,14 @@ class BasePPOTrainer(ABC):
         if self.args.train.dynamic_batch_enable:
             experiences = balance_experiences(experiences, self.args)
 
-        # Push experiences to actor (and critic) shards before PPO.
+        # Push experiences to actor (and critic) shards before PPO. This blocks the
+        # driver while every rank splits and re-pads the batch, so time it.
+        t0 = time.time()
         refs = self.actor_model_group.async_run_method_batch(method_name="append", experience=experiences)
         if self.critic_model_group is not None:
             refs.extend(self.critic_model_group.async_run_method_batch(method_name="append", experience=experiences))
         ray.get(refs)
+        append_time = time.time() - t0
 
         # Perform PPO optimization for actor/critic and gather metrics.
         t0 = time.time()
@@ -254,6 +257,7 @@ class BasePPOTrainer(ABC):
 
         # Per-phase timing breakdown
         status["timing/make_experience"] = make_experience_time
+        status["timing/append"] = append_time
         status["timing/ppo_train"] = ppo_train_time
         status["timing/broadcast"] = broadcast_time
 
@@ -525,6 +529,9 @@ class PPOTrainer(BasePPOTrainer):
                 initial=total_consumed_prompts % max(dataset_length, 1),
             )
             while True:
+                # Wall-clock step total spans generation through train_step, matching
+                # the async trainer's timing/step_total semantics.
+                t_step_start = time.time()
                 # Draw one mini-batch of prompts; stop when loader is exhausted.
                 t_gen_start = time.time()
                 rollout_samples, filter_pass_rate, prompts_consumed, is_exhausted = (
@@ -542,7 +549,10 @@ class PPOTrainer(BasePPOTrainer):
 
                 # Generation timing (rollout via vLLM)
                 status["timing/generation"] = generation_time
-                status["timing/step_total"] = sum(v for k, v in status.items() if k.startswith("timing/"))
+                # Wall-clock duration of the full step, NOT the sum of component
+                # durations: the residual is driver overhead (rollout stats,
+                # dynamic-batch balancing, sample decode) the component sum dropped.
+                status["timing/step_total"] = time.time() - t_step_start
 
                 # Add generated samples to status dictionary
                 if self.args.algo.dynamic_filtering_enable:
