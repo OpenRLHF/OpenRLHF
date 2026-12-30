@@ -240,7 +240,16 @@ def _normalize(expr: str | None) -> str | None:
 
 
 BAD_SUBSTRINGS = ["^{", "^("]
-BAD_REGEXES = [r"\^[0-9]+\^", r"\^[0-9][0-9]+"]
+# sympy computes exact numbers and has no time bound: a value with millions of digits takes minutes
+# or never returns. Such an expression is not evaluated, and the answer compares as not equal.
+BAD_REGEXES = [
+    r"\^[0-9][0-9]+",  # a caret exponent of two digits or more
+    r"(\^|\*\*)[-+]*[0-9]+!*(\^|\*\*)",  # a tower of powers, in caret or Python notation
+    r"(\^|\*\*|[0-9]e)[-+]*[0-9]{3}",  # a signed, Python or float exponent of three digits or more
+    r"[0-9]{6}!",  # the factorial of a number of six digits or more,
+    r"[!^*][^()a-z!^*]*\)+!",  # of a factorial, of a power or of a product
+    r"[0-9]{1000}",  # a number of a thousand digits or more
+]
 TUPLE_CHARS = "()[]"
 
 
