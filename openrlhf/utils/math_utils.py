@@ -98,19 +98,20 @@ def _strip_string(string: str) -> str:
     string = string.replace("\\right", "")
     string = string.replace("^{\\circ}", "")
     string = string.replace("^\\circ", "")
+    string = string.replace("°", "")
     string = string.replace("\\$", "")
     string = _remove_right_units(string)
     string = string.replace("\\%", "")
-    string = string.replace("\%", "")
     string = string.replace(" .", " 0.")
     string = string.replace("{.", "{0.")
     if len(string) == 0:
         return string
     if string[0] == ".":
         string = "0" + string
-    if len(string.split("=")) == 2:
-        if len(string.split("=")[0]) <= 2:
-            string = string.split("=")[1]
+    # Drop a short leading assignment such as "k = ", but keep a comparison such as "x<=3".
+    parts = string.split("=")
+    if len(parts) == 2 and len(parts[0]) <= 2 and not parts[0].rstrip().endswith(("<", ">", "!", "/")):
+        string = parts[1]
     string = _fix_sqrt(string)
     string = string.replace(" ", "")
     string = _fix_fracs(string)
@@ -215,6 +216,7 @@ def _normalize(expr: str | None) -> str | None:
     ]:
         expr = re.sub(f"{unit}(es)?(s)? *(\\^[0-9]+)?", "", expr)
     expr = re.sub(r"\^ *\\circ", "", expr)
+    expr = expr.replace("°", "")
     if len(expr) > 0 and expr[0] == "{" and expr[-1] == "}":
         expr = expr[1:-1]
     expr = re.sub(r",\\! *", "", expr)
@@ -243,7 +245,16 @@ def _normalize(expr: str | None) -> str | None:
 
 
 BAD_SUBSTRINGS = ["^{", "^("]
-BAD_REGEXES = [r"\^[0-9]+\^", r"\^[0-9][0-9]+"]
+# sympy computes exact numbers and has no time bound: a value with millions of digits takes minutes
+# or never returns. Such an expression is not evaluated, and the answer compares as not equal.
+BAD_REGEXES = [
+    r"\^[0-9][0-9]+",  # a caret exponent of two digits or more
+    r"(\^|\*\*)[-+]*[0-9]+!*(\^|\*\*)",  # a tower of powers, in caret or Python notation
+    r"(\^|\*\*|[0-9]e)[-+]*[0-9]{3}",  # a signed, Python or float exponent of three digits or more
+    r"[0-9]{6}!",  # the factorial of a number of six digits or more,
+    r"[!^*][^()a-z!^*]*\)+!",  # of a factorial, of a power or of a product
+    r"[0-9]{1000}",  # a number of a thousand digits or more
+]
 TUPLE_CHARS = "()[]"
 
 
@@ -270,6 +281,11 @@ def are_equal_under_sympy(ground_truth_normalized: str, given_normalized: str, t
     are_equal = False
     try:
         expr = f"({ground_truth_normalized})-({given_normalized})"
+        # parse_expr evaluates expressions. Reject non-ASCII lookalike
+        # identifiers and attribute/string/subscript syntax; the letter-count
+        # guard misses Unicode identifiers that normalize into Python names.
+        if not expr.isascii() or re.search(r"[\[\]'\"_]|\.(?!\d)", expr):
+            return False
         if should_allow_eval(expr):
             sympy_diff = _sympy_parse(expr)
 

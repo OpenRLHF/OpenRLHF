@@ -134,6 +134,12 @@ class AgentInstance(AgentInstanceBase):
 
         self.step_idx += 1
         done = self.step_idx >= self.max_steps
+        # Return identical extra_logs keys on every step so episodes stopped early
+        # by the token budget stay aligned with completed rollouts during batching.
+        extra_logs = {
+            "step_count": self.step_idx,
+            "max_steps": self.max_steps,
+        }
 
         # ── Final step: assign reward ──
         if done:
@@ -143,10 +149,7 @@ class AgentInstance(AgentInstanceBase):
                 "scores": torch.tensor(reward_val),
                 "environment_feedback": "\n<|im_end|>\n",
                 "done": True,
-                "extra_logs": {
-                    "step_count": self.step_idx,
-                    "max_steps": self.max_steps,
-                },
+                "extra_logs": extra_logs,
             }
 
         # ── Intermediate step with screenshot ── (customize this)
@@ -154,6 +157,7 @@ class AgentInstance(AgentInstanceBase):
             screenshot = get_screenshot_from_environment()
             return {
                 "rewards": torch.tensor(0.0),
+                "scores": torch.tensor(0.0),
                 "environment_feedback": (
                     f"{USER_START}"
                     f"{IMAGE_PLACEHOLDER}\n"
@@ -162,15 +166,18 @@ class AgentInstance(AgentInstanceBase):
                 ),
                 "environment_images": [screenshot],
                 "done": False,
+                "extra_logs": extra_logs,
             }
 
         # ── Intermediate step, text-only ── (customize this)
         return {
             "rewards": torch.tensor(0.0),
+            "scores": torch.tensor(0.0),
             "environment_feedback": (
                 f"{USER_START}" f"Not quite right. Please look more carefully and try again.\n" f"{USER_END}"
             ),
             "done": False,
+            "extra_logs": extra_logs,
         }
 
 
