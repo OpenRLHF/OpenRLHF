@@ -199,7 +199,8 @@ def log_probs_from_logits(logits: torch.Tensor, labels: torch.Tensor, temperatur
 def masked_mean(tensor: torch.Tensor, mask: Optional[torch.Tensor], dim: int = None) -> torch.Tensor:
     if mask is None:
         return tensor.mean(dim=dim)
-    return (tensor * mask).sum(dim=dim) / mask.sum(dim=dim)
+    count = mask.sum(dim=dim)
+    return (tensor * mask).sum(dim=dim) / count.masked_fill(count == 0, 1)
 
 
 @torch.compile
