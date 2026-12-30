@@ -88,7 +88,8 @@ def agent_modules(monkeypatch):
     return modules
 
 
-@pytest.mark.parametrize("reward, score", [(0.25, 0.75), (None, None)])
+@pytest.mark.parametrize("reward", [0.25, None])
+@pytest.mark.parametrize("score", [0.75, None])
 def test_rollout_extra_logs_preserve_builtin_metrics(agent_modules, reward, score):
     _, samples, _ = agent_modules
     generator = samples.SamplesGenerator.__new__(samples.SamplesGenerator)
@@ -115,9 +116,11 @@ def test_rollout_extra_logs_preserve_builtin_metrics(agent_modules, reward, scor
     assert experience.info["tool_steps"].item() == 2.0
     if reward is None:
         assert "reward" not in experience.info
-        assert "score" not in experience.info
     else:
         assert experience.info["reward"].item() == experience.rewards.item() == reward
+    if score is None:
+        assert "score" not in experience.info
+    else:
         assert experience.info["score"].item() == experience.scores.item() == score
 
 
