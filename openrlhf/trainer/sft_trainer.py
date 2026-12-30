@@ -7,6 +7,7 @@ from tqdm import tqdm
 
 from openrlhf.models import SFTLoss
 from openrlhf.utils.distributed_sampler import DistributedSampler
+from openrlhf.utils.logging_utils import wandb_config
 from openrlhf.utils.loss_utils import iter_grad_accum_global_norm
 
 
@@ -84,7 +85,7 @@ class SFTTrainer(ABC):
                 project=strategy.args.logger.wandb.project,
                 group=strategy.args.logger.wandb.group,
                 name=strategy.args.logger.wandb.run_name,
-                config=strategy.args.__dict__,
+                config=wandb_config(strategy.args),
                 reinit=True,
             )
 
@@ -192,7 +193,6 @@ class SFTTrainer(ABC):
                     self.strategy.optimizer_step(self.optimizer, self.model, self.scheduler)
                     consumed_samples += samples_per_micro_batch
 
-                    loss_sum += gpt_loss.item()
                     logs_dict = {
                         "gpt_loss": gpt_loss.item(),
                         "lr": self.scheduler.get_last_lr()[0],
@@ -202,6 +202,7 @@ class SFTTrainer(ABC):
                         logs_dict["aux_loss"] = aux_loss.item()
                     # step bar
                     logs_dict = self.strategy.all_reduce(logs_dict)
+                    loss_sum += logs_dict["gpt_loss"]
                     step_bar.set_postfix(logs_dict)
 
                 # Every emitted window is one complete optimizer update.

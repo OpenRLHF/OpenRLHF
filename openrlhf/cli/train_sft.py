@@ -319,11 +319,11 @@ if __name__ == "__main__":
         )
 
     if args.ds.ring_attn_size > 1:
-        assert args.ds.packing_samples, "packing_samples must be enabled when using ring attention"
+        assert args.ds.packing_samples, "--ds.packing_samples must be enabled when using ring attention"
 
     if args.ds.packing_samples and "flash_attention" not in args.ds.attn_implementation:
         print(
-            "[Warning] Please use --attn_implementation with flash_attention to accelerate when --packing_samples is enabled."
+            "[Warning] Please use --ds.attn_implementation with flash_attention to accelerate when --ds.packing_samples is enabled."
         )
         args.ds.attn_implementation = "flash_attention_2"
 
