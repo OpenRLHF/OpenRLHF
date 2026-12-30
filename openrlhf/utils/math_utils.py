@@ -98,6 +98,7 @@ def _strip_string(string: str) -> str:
     string = string.replace("\\right", "")
     string = string.replace("^{\\circ}", "")
     string = string.replace("^\\circ", "")
+    string = string.replace("°", "")
     string = string.replace("\\$", "")
     string = _remove_right_units(string)
     string = string.replace("\\%", "")
@@ -216,6 +217,7 @@ def _normalize(expr: str | None) -> str | None:
     ]:
         expr = re.sub(f"{unit}(es)?(s)? *(\\^[0-9]+)?", "", expr)
     expr = re.sub(r"\^ *\\circ", "", expr)
+    expr = expr.replace("°", "")
     if len(expr) > 0 and expr[0] == "{" and expr[-1] == "}":
         expr = expr[1:-1]
     expr = re.sub(r",\\! *", "", expr)

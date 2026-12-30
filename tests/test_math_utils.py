@@ -47,6 +47,13 @@ def test_grade_answer_does_not_execute_unicode_identifier_payload(tmp_path):
     assert not marker.exists()
 
 
+def test_grade_answer_reads_the_unicode_degree_sign_like_the_latex_one():
+    assert math_utils.grade_answer("36°", "36") is True
+    assert math_utils.grade_answer("36.0°", "36") is True
+    assert math_utils.grade_answer(r"36^\circ", "36") is True
+    assert math_utils.grade_answer("36°", "37") is False
+
+
 @pytest.mark.parametrize("given,ground_truth", [("x<=3", "3"), ("x>=3", "3"), ("x!=3", "3"), ("x <= 3", "3")])
 def test_grade_answer_keeps_the_operator_of_a_comparison(given, ground_truth):
     # "x<=3" split at "=" leaves the two-character "x<", which is not an assignment target.
