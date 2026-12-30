@@ -177,22 +177,8 @@ class RewardDataset(Dataset):
         )
 
     def collate_fn(self, item_list):
-        chosen_ids = []
-        chosen_masks = []
-        reject_ids = []
-        rejects_masks = []
-        extras = []
-        for chosen_id, chosen_mask, reject_id, rejects_mask, extra in item_list:
-            chosen_ids.append(chosen_id)
-            chosen_masks.append(chosen_mask)
-            reject_ids.append(reject_id)
-            rejects_masks.append(rejects_mask)
-            extras.append(extra)
-
-        if self.is_dpo:
-            padding_side = "right"
-        else:
-            padding_side = "left"
+        chosen_ids, chosen_masks, reject_ids, rejects_masks, extras = map(list, zip(*item_list))
+        padding_side = "right" if self.is_dpo else "left"
         chosen_ids = zero_pad_sequences(chosen_ids, side=padding_side, value=self.tokenizer.pad_token_id)
         chosen_masks = zero_pad_sequences(chosen_masks, side=padding_side)
         reject_ids = zero_pad_sequences(reject_ids, side=padding_side, value=self.tokenizer.pad_token_id)
