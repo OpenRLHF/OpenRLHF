@@ -88,6 +88,23 @@ def agent_modules(monkeypatch):
     return modules
 
 
+def test_http_reward_matches_scalar_episode_shape(agent_modules):
+    _, samples, _ = agent_modules
+    generator = samples.SamplesGenerator.__new__(samples.SamplesGenerator)
+    response = dict(prompt="p", label="l", observation_tokens=[1, 2], action_ranges=[(1, 2)], rollout_log_probs=None)
+    # serve_rm returns one-element JSON arrays, while local reward functions can return scalars.
+    batch = []
+    for value in ([0.25], 0.5, torch.tensor([0.75])):
+        batch.append(
+            generator._process_response_into_experience(
+                dict(response, reward=value, scores=value, extra_logs={"dummy_scores": value})
+            )
+        )
+    merged = Experience.concat_experiences(batch, pad_token_id=0)
+    for field in (merged.rewards, merged.scores, *[merged.info[k] for k in ("reward", "score", "dummy_scores")]):
+        assert field.tolist() == [0.25, 0.5, 0.75]
+
+
 @pytest.mark.parametrize("finish_reasons", [("stop",), ("length",), ("stop", "stop"), ("stop", "length")])
 @pytest.mark.parametrize("with_logprobs", [False, True])
 @pytest.mark.parametrize("penalty_coef", [0.0, 0.5, -0.5])
