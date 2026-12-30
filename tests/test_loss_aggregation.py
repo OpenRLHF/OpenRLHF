@@ -230,7 +230,7 @@ def test_seq_mask_gates_on_the_per_sequence_geometric_mean_ratio():
         logp, logp, torch.ones(2, 2), action_mask=torch.ones(2, 2), rollout_log_probs=rollout
     )
     torch.testing.assert_close(loss, -torch.tensor([1.0, -1.0]).exp().sum() / 4)
-    torch.testing.assert_close(filt, torch.tensor(0.5))
+    torch.testing.assert_close(filt, torch.tensor([0.0, 1.0]))  # one flag per sequence
 
 
 def test_binary_kl_trust_region_masks_tokens_and_sequences():
@@ -248,14 +248,14 @@ def test_binary_kl_trust_region_masks_tokens_and_sequences():
     seq = PolicyLoss(is_correction_level="seq", is_correction_gating="binary_kl", is_correction_threshold=[0, 3e-3])
     loss, _, _, _, filt = seq(logp, logp, adv, action_mask=mask, rollout_log_probs=mu)
     torch.testing.assert_close(loss, torch.tensor(0.0))
-    torch.testing.assert_close(filt, torch.tensor(1.0))
+    torch.testing.assert_close(filt, torch.tensor([1.0]))
     # Two-sided: pi << mu on the sampled token is dropped just the same.
     _, _, _, _, filt = seq(mu, mu, adv, action_mask=mask, rollout_log_probs=logp)
-    torch.testing.assert_close(filt, torch.tensor(1.0))
+    torch.testing.assert_close(filt, torch.tensor([1.0]))
     # A tiny mismatch (pi=0.5 vs mu=0.505, binary KL ~5e-5) stays inside delta=3e-3.
     close = torch.full((1, 2), math.log(0.5))
     _, _, _, _, filt = seq(close, close, adv, action_mask=mask, rollout_log_probs=torch.full((1, 2), math.log(0.505)))
-    torch.testing.assert_close(filt, torch.tensor(0.0))
+    torch.testing.assert_close(filt, torch.tensor([0.0]))
 
 
 def test_tv_trust_region_masks_by_sampled_token_probability_gap():
