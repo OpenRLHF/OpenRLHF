@@ -262,7 +262,7 @@ OpenRLHF provides a complete RLHF pipeline with agent-based flexibility:
 **Model Support**
 - [VLM (Vision-Language Models)](./examples/scripts/train_vlm_math_hybrid_engine.sh) — single-turn and [multi-turn with image feedback](./examples/python/vlm_multiturn_agent.py) (`--data.image_key`, `--data.max_images_per_prompt`)
 - [LoRA/QLoRA](./examples/scripts/train_sft_mixtral_lora.sh) (`--ds.lora.rank`, `--ds.load_in_4bit`)
-- [Mixture of Experts (MoE)](./examples/test_scripts/train_sft_moe.sh) (`--actor.aux_loss_coef`)
+- [Mixture of Experts (MoE)](./examples/scripts/train_sft_mixtral_lora.sh) (`--model.aux_loss_coef`)
 - FlashAttention (`--ds.attn_implementation`)
 - HuggingFace chat templates (`--data.apply_chat_template`)
 
