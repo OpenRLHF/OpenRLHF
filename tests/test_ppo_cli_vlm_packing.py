@@ -99,4 +99,4 @@ def test_vlm_rejects_every_way_of_enabling_packing(extra, monkeypatch):
             "VLM run passed validation with "
             f"packing_samples={args.ds.packing_samples}, attn_implementation={args.ds.attn_implementation!r}"
         )
-    assert "VLM training does not support --packing_samples" in str(outcome.value)
+    assert "VLM training does not support --ds.packing_samples" in str(outcome.value)

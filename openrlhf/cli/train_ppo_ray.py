@@ -249,7 +249,7 @@ if __name__ == "__main__":
         "--vllm.enable_sleep",
         action="store_true",
         default=False,
-        help="Enable sleep mode for vLLM when using --colocate_all_models",
+        help="Enable sleep mode for vLLM when using --train.colocate_all",
     )
     parser.add_argument(
         "--vllm.gpu_memory_utilization",
@@ -371,7 +371,7 @@ if __name__ == "__main__":
         "--ds.enable_sleep",
         action="store_true",
         default=False,
-        help="Enable sleep mode for deepspeed when using --colocate_all_models",
+        help="Enable sleep mode for deepspeed when using --train.colocate_all",
     )
     parser.add_argument("--ds.tensor_parallel_size", type=int, default=1, help="DeepSpeed tensor parallel size")
 
@@ -464,7 +464,7 @@ if __name__ == "__main__":
         default="model",
         choices=["model", "rollout"],
         help=(
-            "What the KL loss compares the policy to. model (default): the frozen reference model (--ref.*). "
+            "What the KL loss compares the policy to. model (default): the frozen reference model (ref.* options). "
             "rollout: the policy that sampled the tokens, read from the log-probs vLLM returns with them, so no "
             "reference model is loaded. With --algo.kl.use_loss --algo.kl.estimator k2 and unclipped token-level "
             "IS this is REINFORCE-K (examples/scripts/train_reinforce_k_ray_agent_async.sh)."
@@ -689,15 +689,15 @@ if __name__ == "__main__":
 
     if args.ds.ring_attn_size > 1:
         if not args.ds.packing_samples:
-            print("[Warning] --ring_attn_size > 1 requires --packing_samples.")
+            print("[Warning] --ds.ring_attn_size > 1 requires --ds.packing_samples.")
             args.ds.packing_samples = True
 
     if args.train.dynamic_batch_enable:
         if not args.ds.packing_samples:
-            print("[Warning] Please --packing_samples to accelerate when --use_dynamic_batch is enabled.")
+            print("[Warning] Please --ds.packing_samples to accelerate when --train.dynamic_batch_enable is enabled.")
             args.ds.packing_samples = True
         if args.rollout.max_tokens_per_gpu is None:
-            print("[Warning] Set --rollout_max_tokens_per_gpu to --train_max_tokens_per_gpu.")
+            print("[Warning] Set --rollout.max_tokens_per_gpu to --train.max_tokens_per_gpu.")
             args.rollout.max_tokens_per_gpu = args.train.max_tokens_per_gpu
 
     # VLM constraints: critic and packing_samples are not supported.
@@ -705,10 +705,10 @@ if __name__ == "__main__":
     if args.data.max_images_per_prompt > 0:
         assert args.critic.model_name_or_path is None, (
             "VLM training does not support critic model. "
-            "Use --advantage_estimator other than 'gae' (e.g., reinforce_baseline, rloo, group_norm)."
+            "Use --algo.advantage.estimator other than 'gae' (e.g., reinforce_baseline, rloo, group_norm)."
         )
         assert not args.ds.packing_samples, (
-            "VLM training does not support --packing_samples "
+            "VLM training does not support --ds.packing_samples "
             "(also enabled by --train.dynamic_batch_enable and --ds.ring_attn_size > 1). "
             "Packing collapses the batch dimension, breaking alignment between image tokens and pixel_values. "
             "VLM models also require model-computed position_ids (e.g., M-RoPE) which is incompatible with packing."
@@ -717,17 +717,18 @@ if __name__ == "__main__":
     if args.ds.packing_samples:
         if "flash_attention" not in args.ds.attn_implementation:
             print(
-                "[Warning] Please use --attn_implementation with flash_attention to accelerate when --packing_samples is enabled."
+                "[Warning] Please use --ds.attn_implementation with flash_attention to accelerate "
+                "when --ds.packing_samples is enabled."
             )
             args.ds.attn_implementation = "flash_attention_2"
-        assert args.vllm.num_engines > 0, "Only support `--packing_samples` with vLLM."
+        assert args.vllm.num_engines > 0, "Only support `--ds.packing_samples` with vLLM."
 
     if args.vllm.enable_sleep and not args.train.colocate_all:
         print("Set args.vllm.enable_sleep to False when args.train.colocate_all is disabled.")
         args.vllm.enable_sleep = False
 
     if args.train.colocate_all and args.train.async_enable:
-        print("[Warning] Using --colocate_all_models in async RLHF only colocates DeepSpeed models.")
+        print("[Warning] Using --train.colocate_all in async RLHF only colocates DeepSpeed models.")
 
     if args.train.async_enable:
         assert not args.vllm.enable_sleep, "Async RLHF is not supported with --vllm.enable_sleep."
@@ -737,8 +738,8 @@ if __name__ == "__main__":
 
     if args.eval.dataset:
         assert args.reward.remote_url or args.train.agent_func_path, (
-            "`--eval_dataset` requires either `--remote_rm_url` "
-            "(for remote reward models) or `--agent_func_path` "
+            "`--eval.dataset` requires either `--reward.remote_url` "
+            "(for remote reward models) or `--train.agent_func_path` "
             "(for MultiTurnAgentExecutor workflows)."
         )
 
@@ -772,7 +773,7 @@ if __name__ == "__main__":
     if args.algo.dynamic_filtering_enable:
         assert (
             args.algo.dynamic_filtering_range[0] < args.algo.dynamic_filtering_range[1]
-        ), "reward_clip_range[0] must be less than reward_clip_range[1]"
+        ), "--algo.dynamic_filtering_range needs min < max"
         assert (
             args.reward.remote_url or args.train.agent_func_path
         ), "remote_rm_url or agent_func_path must be specified when using dynamic filtering"
