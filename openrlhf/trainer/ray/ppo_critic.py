@@ -53,7 +53,6 @@ class CriticPPOTrainer(ABC):
             micro_train_batch_size,
             buffer_limit,
             buffer_cpu_offload,
-            self.args.ds.packing_samples,
             self.args.train.dynamic_batch_enable,
         )
 
