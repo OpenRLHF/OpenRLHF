@@ -56,12 +56,15 @@ def _flags_in(text):
 
 
 def _documented_commands(text):
-    """Yield (module, flags) for every documented `openrlhf.cli.<module>` command.
+    """Yield (module, flags) for documented commands and custom reward examples.
 
-    Only the flags that follow the module marker belong to the CLI; everything
-    before it (e.g. `deepspeed --module`, `ray job submit --address`) is a
-    launcher option.
+    In shell commands, flags before the module marker belong to the launcher
+    (e.g. `deepspeed --module`, `ray job submit --address`).
     """
+    for block in re.findall(r"```python\n(.*?)```", text, re.DOTALL):
+        if "def reward_func(" in block:
+            yield "train_ppo_ray", {flag.rstrip(".") for flag in _flags_in(block)}
+
     for block in BASH_BLOCK.findall(text):
         lines = block.splitlines()
         for index, line in enumerate(lines):
@@ -100,3 +103,24 @@ def test_documented_cli_examples_use_accepted_flags(doc):
         unknown.extend(f"{doc}: --{flag[2:]} is not accepted by openrlhf.cli.{module}" for flag in flags - accepted)
 
     assert not unknown, "documented CLI examples use flags the CLI does not accept:\n" + "\n".join(unknown)
+
+
+@pytest.mark.parametrize(
+    "source,parser",
+    [
+        ("cli/train_sft.py", "train_sft"),
+        ("cli/train_rm.py", "train_rm"),
+        ("cli/train_dpo.py", "train_dpo"),
+        ("cli/train_ppo_ray.py", "train_ppo_ray"),
+        ("utils/agent.py", "train_ppo_ray"),
+    ],
+)
+def test_flags_named_in_messages_are_accepted(source, parser):
+    """A warning or error that names a renamed flag sends users to an option the CLI rejects."""
+    tree = ast.parse((ROOT / "openrlhf" / source).read_text())
+    mentioned = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            mentioned |= {flag.rstrip(".") for flag in _flags_in(node.value)}
+    unknown = mentioned - _accepted_flags(CLI_DIR / f"{parser}.py")
+    assert not unknown, f"{source} mentions flags that openrlhf.cli.{parser} does not accept: {sorted(unknown)}"

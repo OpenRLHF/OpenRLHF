@@ -1,4 +1,3 @@
-import random
 from abc import ABC
 from typing import List
 
@@ -28,7 +27,6 @@ class NaiveReplayBuffer(ABC):
         sample_batch_size: int,
         limit: int = 0,
         cpu_offload: bool = True,
-        packing_samples: bool = False,
         dynamic_batch: bool = False,
     ) -> None:
         super().__init__()
@@ -36,8 +34,6 @@ class NaiveReplayBuffer(ABC):
         # limit <= 0 means unlimited
         self.limit = limit
         self.cpu_offload = cpu_offload
-        self.packing_samples = packing_samples
-        self.target_device = torch.device(f"cuda:{torch.cuda.current_device()}")
         self.items: List[Experience] = []
         self.dynamic_batch = dynamic_batch
         self.dynamic_indices: List[List[int]] = []
@@ -61,14 +57,6 @@ class NaiveReplayBuffer(ABC):
     def clear(self) -> None:
         self.items.clear()
 
-    @torch.no_grad()
-    def sample(self) -> Experience:
-        items = random.sample(self.items, self.sample_batch_size)
-        experience = make_experience_batch(items, self.packing_samples)
-        if self.cpu_offload:
-            experience.to_device(self.target_device)
-        return experience
-
     def __len__(self) -> int:
         if self.dynamic_batch:
             return len(self.dynamic_indices)
@@ -85,8 +73,7 @@ class NaiveReplayBuffer(ABC):
     def collate_fn(self, batch) -> Experience:
         if self.dynamic_batch:
             batch = batch[0]
-        experience = make_experience_batch(batch, self.packing_samples)
-        return experience
+        return make_experience_batch(batch)
 
     def setup_dynamic_batch(self, strategy):
         args = strategy.args

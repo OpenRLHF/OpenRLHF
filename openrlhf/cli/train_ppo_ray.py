@@ -38,8 +38,10 @@ def train(args):
     # init vllm / actor /critic /ref /reward model
     # if colocated, create placement group for actor and ref model explicitly.
     pg = None
+    # --algo.kl.ref rollout reads the reference log-probs from vLLM, so no reference model is loaded.
+    use_ref_model = args.algo.kl.init_coef > 0 and args.algo.kl.ref == "model"
     if args.train.colocate_actor_ref or args.train.colocate_all:
-        if args.algo.kl.init_coef > 0:
+        if use_ref_model:
             assert (
                 args.actor.num_nodes == args.ref.num_nodes
                 and args.actor.num_gpus_per_node == args.ref.num_gpus_per_node
@@ -75,10 +77,18 @@ def train(args):
             pg if args.train.colocate_all and not args.train.async_enable else None,
             args.vllm.gpu_memory_utilization,
             args.vllm.enable_sleep,
-            "processed_logprobs" if args.algo.advantage.is_correction_level != "off" else None,
+            (
+                "processed_logprobs"
+                if args.algo.advantage.is_correction_level != "off"
+                or args.algo.kl.ref == "rollout"
+                or args.algo.advantage.score_centering_top_k
+                else None
+            ),
+            max_logprobs=max(args.algo.advantage.score_centering_top_k, 1),
             agent_func_path=args.train.agent_func_path,
             remote_rm_url=args.reward.remote_url,
             max_images_per_prompt=getattr(args.data, "max_images_per_prompt", 0),
+            reload_mode=args.vllm.reload_mode,
         )
 
     actor_model = RayActorGroup(
@@ -90,7 +100,7 @@ def train(args):
         duplicate_actors=args.ds.ring_attn_size * args.ds.tensor_parallel_size,
     )
 
-    if args.algo.kl.init_coef > 0:
+    if use_ref_model:
         ref_model = RayActorGroup(
             args.ref.num_nodes,
             args.ref.num_gpus_per_node,
@@ -162,6 +172,7 @@ def train(args):
         max_new_tokens=args.rollout.max_new_tokens,
         temperature=args.rollout.temperature,
         top_p=args.rollout.top_p,
+        top_logprobs=args.algo.advantage.score_centering_top_k,
     )
 
     # training update steps
@@ -238,6 +249,16 @@ if __name__ == "__main__":
         help="tensor parallel size of vLLM Engine for multi-GPU inference",
     )
     parser.add_argument("--vllm.enable_prefix_caching", action="store_true", default=False)
+    parser.add_argument(
+        "--vllm.reload_mode",
+        type=str,
+        default="layerwise",
+        choices=["layerwise", "auto", "direct"],
+        help="How vLLM reloads weights on a sync (its VLLM_RELOAD_MODE). layerwise: a weight the trainer does not "
+        "send (a frozen vision encoder) keeps its checkpoint value. auto: direct reload where vLLM supports it, "
+        "faster, but every sync must carry every weight the engine loaded, or it fails. direct: as auto, and fail "
+        "instead of falling back to layerwise where direct reload is not supported.",
+    )
     parser.add_argument("--vllm.enforce_eager", action="store_true", default=False, help="Disable CUDA graph in vLLM")
     parser.add_argument(
         "--vllm.enable_sleep",
@@ -285,6 +306,14 @@ if __name__ == "__main__":
         nargs="+",
         default=[0.5, 5.0],
         help="LOW HIGH bounds on the gated statistic, or a single HIGH for an upper bound only (a trust-region delta).",
+    )
+    parser.add_argument(
+        "--algo.advantage.score_centering_top_k",
+        type=int,
+        default=0,
+        help="Score centering (https://arxiv.org/abs/2609.20807): subtract the rollout sampler's expected score over "
+        "its top-k tokens from the policy loss, an off-policy correction without an importance ratio. 0 disables it; "
+        "composes with is_correction_level off | token.",
     )
 
     # Async training using ray
@@ -365,7 +394,7 @@ if __name__ == "__main__":
         "--ds.enable_sleep",
         action="store_true",
         default=False,
-        help="Enable sleep mode for DeepSpeed when using --train.colocate_all",
+        help="Enable sleep mode for deepspeed when using --train.colocate_all",
     )
     parser.add_argument("--ds.tensor_parallel_size", type=int, default=1, help="DeepSpeed tensor parallel size")
 
@@ -450,6 +479,18 @@ if __name__ == "__main__":
         choices=["k1", "k2", "k3"],
         help=(
             "In GRPO, k3 is utilized as the loss function, while k2, when used as the loss, is nearly equivalent to k1."
+        ),
+    )
+    parser.add_argument(
+        "--algo.kl.ref",
+        type=str,
+        default="model",
+        choices=["model", "rollout"],
+        help=(
+            "What the KL loss compares the policy to. model (default): the frozen reference model (ref.* options). "
+            "rollout: the policy that sampled the tokens, read from the log-probs vLLM returns with them, so no "
+            "reference model is loaded. With --algo.kl.use_loss --algo.kl.estimator k2 and unclipped token-level "
+            "IS this is REINFORCE-K (examples/scripts/train_reinforce_k_ray_agent_async.sh)."
         ),
     )
     parser.add_argument(
@@ -639,6 +680,20 @@ if __name__ == "__main__":
         threshold.insert(0, 0.0)
     assert len(threshold) == 2, "--algo.advantage.is_correction_threshold takes HIGH or LOW HIGH"
 
+    # Which IS correction score centering composes with is checked where the loss is built (PolicyLoss).
+    if args.algo.advantage.score_centering_top_k:
+        # The centered term is the REINFORCE score: a second epoch over the batch moves the policy ratio
+        # off 1 and the clipped surrogate no longer is that score.
+        assert args.train.max_epochs == 1, "--algo.advantage.score_centering_top_k requires --train.max_epochs 1"
+        # The head plus the reconstructed tail must be the distribution the engine sampled from: a top-p
+        # nucleus truncates the tail and greedy decoding has no distribution at all.
+        assert (
+            args.rollout.top_p == 1.0 and args.rollout.temperature > 0
+        ), "--algo.advantage.score_centering_top_k requires --rollout.top_p 1.0 and --rollout.temperature > 0"
+        assert (
+            args.ds.ring_attn_size == 1
+        ), "--algo.advantage.score_centering_top_k requires --ds.ring_attn_size 1 (the head is not ring-sharded)"
+
     if args.algo.advantage.estimator not in ["gae"]:
         args.critic.model_name_or_path = None
     elif args.critic.model_name_or_path is None:
@@ -655,18 +710,6 @@ if __name__ == "__main__":
         assert (
             args.rollout.n_samples_per_prompt > 1
         ), f"{args.algo.advantage.estimator} requires --rollout.n_samples_per_prompt > 1"
-
-    # VLM constraints: critic and packing_samples are not supported
-    if args.data.max_images_per_prompt > 0:
-        assert args.critic.model_name_or_path is None, (
-            "VLM training does not support critic model. "
-            "Use --algo.advantage.estimator other than 'gae' (e.g., reinforce_baseline, rloo, group_norm)."
-        )
-        assert not args.ds.packing_samples, (
-            "VLM training does not support --ds.packing_samples. "
-            "Packing collapses the batch dimension, breaking alignment between image tokens and pixel_values. "
-            "VLM models also require model-computed position_ids (e.g., M-RoPE) which is incompatible with packing."
-        )
 
     if args.reward.remote_url:
         args.reward.remote_url = args.reward.remote_url.split(",")
@@ -688,17 +731,34 @@ if __name__ == "__main__":
 
     if args.train.dynamic_batch_enable:
         if not args.ds.packing_samples:
-            print("[Warning] Enabling --ds.packing_samples with --train.dynamic_batch_enable.")
+            print("[Warning] Please --ds.packing_samples to accelerate when --train.dynamic_batch_enable is enabled.")
             args.ds.packing_samples = True
         if args.rollout.max_tokens_per_gpu is None:
-            print("[Warning] Setting --rollout.max_tokens_per_gpu to --train.max_tokens_per_gpu.")
+            print("[Warning] Set --rollout.max_tokens_per_gpu to --train.max_tokens_per_gpu.")
             args.rollout.max_tokens_per_gpu = args.train.max_tokens_per_gpu
+
+    # VLM constraints: critic and packing_samples are not supported.
+    # Checked after --ds.ring_attn_size / --train.dynamic_batch_enable, which turn packing on.
+    if args.data.max_images_per_prompt > 0:
+        assert args.critic.model_name_or_path is None, (
+            "VLM training does not support critic model. "
+            "Use --algo.advantage.estimator other than 'gae' (e.g., reinforce_baseline, rloo, group_norm)."
+        )
+        assert not args.ds.packing_samples, (
+            "VLM training does not support --ds.packing_samples "
+            "(also enabled by --train.dynamic_batch_enable and --ds.ring_attn_size > 1). "
+            "Packing collapses the batch dimension, breaking alignment between image tokens and pixel_values. "
+            "VLM models also require model-computed position_ids (e.g., M-RoPE) which is incompatible with packing."
+        )
 
     if args.ds.packing_samples:
         if "flash_attention" not in args.ds.attn_implementation:
-            print("[Warning] Setting --ds.attn_implementation to flash_attention_2 with --ds.packing_samples.")
+            print(
+                "[Warning] Please use --ds.attn_implementation with flash_attention to accelerate "
+                "when --ds.packing_samples is enabled."
+            )
             args.ds.attn_implementation = "flash_attention_2"
-        assert args.vllm.num_engines > 0, "--ds.packing_samples requires --vllm.num_engines > 0."
+        assert args.vllm.num_engines > 0, "Only support `--ds.packing_samples` with vLLM."
 
     if args.vllm.enable_sleep and not args.train.colocate_all:
         print("Set args.vllm.enable_sleep to False when args.train.colocate_all is disabled.")
@@ -729,6 +789,14 @@ if __name__ == "__main__":
         if args.algo.kl.estimator not in ["k1"]:
             print(f"Recommend setting {args.algo.kl.estimator} to 'k1' when not using KL as a loss.")
 
+    if args.algo.kl.ref == "rollout":
+        # The reference sampled the tokens itself, so there is no KL-as-reward path, and k1
+        # (log pi - log mu) as a loss would push the two apart; k2 = (log pi - log mu)^2 / 2 pulls
+        # them together on the sampled tokens.
+        assert (
+            args.algo.kl.use_loss and args.algo.kl.estimator == "k2"
+        ), "--algo.kl.ref rollout requires --algo.kl.use_loss --algo.kl.estimator k2"
+
     # Set vLLM generate_batch_size to rollout_batch_size if not specified
     if not args.rollout.vllm_generate_batch_size:
         args.rollout.vllm_generate_batch_size = args.rollout.batch_size
@@ -742,7 +810,7 @@ if __name__ == "__main__":
     if args.algo.dynamic_filtering_enable:
         assert (
             args.algo.dynamic_filtering_range[0] < args.algo.dynamic_filtering_range[1]
-        ), "--algo.dynamic_filtering_range requires its lower bound to be less than its upper bound."
+        ), "--algo.dynamic_filtering_range needs min < max"
         assert (
             args.reward.remote_url or args.train.agent_func_path
         ), "--algo.dynamic_filtering_enable requires --reward.remote_url or --train.agent_func_path."
