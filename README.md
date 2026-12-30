@@ -505,6 +505,7 @@ ray job submit --address="http://127.0.0.1:8265" \
 # --algo.advantage.is_correction_mode mask                      # Out-of-band treatment: mask (ICEPOP / seq-mask-tis) | clip (TIS, token level only)
 # --algo.advantage.is_correction_gating ratio                   # Gated statistic: ratio (the IS weight) | binary_kl | tv (trust region on the sampled token)
 # --algo.advantage.is_correction_threshold 0.5 5.0              # [low, high] band on the gated statistic; a single value is an upper bound only
+# --algo.advantage.score_centering_top_k 32                     # Score centering: off-policy correction without an IS ratio, from the vLLM sampler's top-k (alone, or with is_correction_level token)
 # --actor.loss_agg_mode seq-mean-token-mean                     # Policy-loss aggregation: token-mean (default) | seq-mean-token-mean (every sequence weighs the same)
 # --algo.kl.use_loss --algo.kl.estimator k2 --algo.kl.ref rollout  # KL loss against the vLLM rollout logprobs instead of a reference model (REINFORCE-K)
 # --ckpt.best_metric_key eval_default_pass1                # Save best checkpoint by eval metric (empty = auto-detect first pass1, 'none' = disable)

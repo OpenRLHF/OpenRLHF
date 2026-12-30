@@ -122,6 +122,7 @@ class ActorPPOTrainer(ABC):
             is_correction_mode=self.args.algo.advantage.is_correction_mode,
             is_correction_gating=self.args.algo.advantage.is_correction_gating,
             is_correction_threshold=self.args.algo.advantage.is_correction_threshold,
+            score_centering=self.args.algo.advantage.score_centering_top_k > 0,
         )
 
         # Mixtral 8x7b
@@ -315,6 +316,13 @@ class ActorPPOTrainer(ABC):
         ):
             mm_inputs = merge_mm_train_inputs(experience.mm_train_inputs, sequences.device)
 
+        # Score centering: the sampler head is stored sequence-last (B, k, A); the actor and the loss
+        # take it step-major (B, A, k) next to the log-probs.
+        rollout_top_ids = rollout_top_log_probs = None
+        if experience.rollout_top_ids is not None:
+            rollout_top_ids = experience.rollout_top_ids.permute(0, 2, 1)
+            rollout_top_log_probs = experience.rollout_top_log_probs.permute(0, 2, 1)
+
         # actor loss
         action_log_probs, output = self.actor(
             sequences,
@@ -324,6 +332,7 @@ class ActorPPOTrainer(ABC):
             ring_attn_group=self.strategy.ring_attn_group,
             packed_seq_lens=packed_seq_lens,
             return_entropy=self.args.actor.entropy_coef is not None,
+            top_ids=rollout_top_ids,
             **mm_inputs,
         )
 
@@ -334,6 +343,8 @@ class ActorPPOTrainer(ABC):
             advantages,
             action_mask=experience.action_mask,
             rollout_log_probs=experience.rollout_log_probs,
+            top_log_probs=getattr(output, "action_top_log_probs", None),
+            rollout_top_log_probs=rollout_top_log_probs,
             **loss_batch_info,
         )
         experience.info["ppo_clip_ratio"] = clip_ratio.detach()
@@ -341,6 +352,15 @@ class ActorPPOTrainer(ABC):
         if vllm_kl is not None:
             experience.info["vllm_kl"] = vllm_kl.detach()
             experience.info["is_filter_ratio"] = is_filter_ratio.detach()
+        if rollout_top_log_probs is not None:
+            # Score centering runs without the IS path, so report the train/rollout drift that path would
+            # have, and how much of each distribution the top-k head covers: 1 - sampler mass is the tail
+            # the correction has to model.
+            if vllm_kl is None:
+                diff = experience.rollout_log_probs - old_action_log_probs
+                experience.info["vllm_kl"] = masked_mean(diff, experience.action_mask)
+            for name, head in (("sampler", rollout_top_log_probs), ("policy", output.action_top_log_probs.detach())):
+                experience.info[f"sc_{name}_head_mass"] = masked_mean(head.exp().sum(-1), experience.action_mask)
 
         if self.args.algo.kl.use_loss:
             if self.args.algo.kl.init_coef > 0:

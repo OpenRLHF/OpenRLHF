@@ -5,6 +5,7 @@ import torch.distributed as dist
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .score_centering import score_centering_correction
 from .utils import masked_mean
 
 
@@ -129,6 +130,7 @@ class PolicyLoss(nn.Module):
         is_correction_mode: str = "mask",
         is_correction_gating: str = "ratio",
         is_correction_threshold: list = (0.5, 5.0),
+        score_centering: bool = False,
     ) -> None:
         super().__init__()
         self.clip_eps_low = clip_eps_low
@@ -171,6 +173,20 @@ class PolicyLoss(nn.Module):
         if is_correction_gating != "ratio" and is_correction_level != "off" and is_correction_threshold[0] > 0:
             raise ValueError(f"is_correction_gating={is_correction_gating} takes an upper bound only (a single delta)")
 
+        # Score centering (https://arxiv.org/abs/2609.20807) adds the sampler-centering term to the
+        # surrogate; with one update per batch the ratio is 1, so the surrogate's gradient is the
+        # REINFORCE score the paper centers. It composes with a per-token importance weight only
+        # (Eq. 14): a sequence gate or a divergence gate has no per-candidate form.
+        self.score_centering = score_centering
+        if score_centering and (
+            policy_loss_type != "ppo" or is_correction_level == "seq" or is_correction_gating != "ratio"
+        ):
+            raise ValueError(
+                "score_centering composes with the per-token ratio weight only (policy_loss_type ppo, "
+                "is_correction_level off|token, is_correction_gating ratio): use it instead of a sequence "
+                "or divergence gate, not on top of one"
+            )
+
     def forward(
         self,
         log_probs: torch.Tensor,
@@ -181,7 +197,11 @@ class PolicyLoss(nn.Module):
         dp_size: int = 1,
         batch_num_tokens: Optional[float] = None,
         global_batch_size: Optional[float] = None,
+        top_log_probs: Optional[torch.Tensor] = None,
+        rollout_top_log_probs: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
+        """``top_log_probs`` / ``rollout_top_log_probs`` are ``[B, A, k]``: the trained policy's and the
+        sampler's log-probs of the sampler's top-k ids per step (score centering only)."""
         raw_policy_log_ratio = log_probs - old_log_probs
         if self.policy_loss_type == "ppo":
             policy_log_ratio = raw_policy_log_ratio.clamp(min=-20.0, max=20.0)
@@ -246,6 +266,21 @@ class PolicyLoss(nn.Module):
             else:
                 is_filter_ratio = masked_mean(filtered.float(), action_mask, dim=None)
             vllm_kl = masked_mean(rollout_log_probs - old_log_probs, action_mask, dim=None)
+
+        if self.score_centering:
+            if top_log_probs is None or rollout_top_log_probs is None:
+                raise ValueError(
+                    "score_centering needs the sampler's top-k log-probs (--algo.advantage.score_centering_top_k)"
+                )
+            # The head carries the same per-token weight f as the sampled token above (1 when the IS
+            # correction is off); that is what keeps E_q[grad] = 0 (paper Eq. 14).
+            mode, (low, high) = "none", (None, None)
+            if self.is_correction_level != "off":
+                mode, (low, high) = self.is_correction_mode, self.is_correction_threshold
+            correction = score_centering_correction(
+                top_log_probs, rollout_top_log_probs, mode=mode, low=low, high=high
+            )
+            loss = loss + advantages * correction
 
         loss = aggregate_loss(
             loss,

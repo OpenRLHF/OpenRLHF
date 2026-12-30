@@ -221,6 +221,7 @@ def create_vllm_engines(
     gpu_memory_utilization=None,
     vllm_enable_sleep=False,
     logprobs_mode=None,
+    max_logprobs: int = 1,
     agent_func_path: Optional[str] = None,
     remote_rm_url: Optional[str] = None,
     max_images_per_prompt: int = 0,
@@ -298,7 +299,7 @@ def create_vllm_engines(
 
         if logprobs_mode:
             actor_kwargs["logprobs_mode"] = logprobs_mode
-            actor_kwargs["max_logprobs"] = 1
+            actor_kwargs["max_logprobs"] = max_logprobs  # score centering records the sampler's top-k
             assert version.parse(vllm.__version__) > version.parse(
                 "0.10.0"
             ), "vLLM > 0.10.0 is required for logprobs_mode"
