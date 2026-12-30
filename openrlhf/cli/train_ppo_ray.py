@@ -85,6 +85,7 @@ def train(args):
             agent_func_path=args.train.agent_func_path,
             remote_rm_url=args.reward.remote_url,
             max_images_per_prompt=getattr(args.data, "max_images_per_prompt", 0),
+            reload_mode=args.vllm.reload_mode,
         )
 
     actor_model = RayActorGroup(
@@ -244,6 +245,16 @@ if __name__ == "__main__":
         help="tensor parallel size of vLLM Engine for multi-GPU inference",
     )
     parser.add_argument("--vllm.enable_prefix_caching", action="store_true", default=False)
+    parser.add_argument(
+        "--vllm.reload_mode",
+        type=str,
+        default="layerwise",
+        choices=["layerwise", "auto", "direct"],
+        help="How vLLM reloads weights on a sync (its VLLM_RELOAD_MODE). layerwise: a weight the trainer does not "
+        "send (a frozen vision encoder) keeps its checkpoint value. auto: direct reload where vLLM supports it, "
+        "faster, but every sync must carry every weight the engine loaded, or it fails. direct: as auto, and fail "
+        "instead of falling back to layerwise where direct reload is not supported.",
+    )
     parser.add_argument("--vllm.enforce_eager", action="store_true", default=False, help="Disable CUDA graph in vLLM")
     parser.add_argument(
         "--vllm.enable_sleep",
