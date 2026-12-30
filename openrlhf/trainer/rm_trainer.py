@@ -173,8 +173,6 @@ class RewardModelTrainer(ABC):
                 self.strategy.optimizer_step(self.optimizer, self.model, self.scheduler)
 
                 acc = (chosen_reward > reject_reward).float().mean().item()
-                acc_sum += acc
-                loss_sum += preference_loss.item()
                 # optional rm info
                 logs_dict = {
                     "loss": preference_loss.item(),
@@ -189,6 +187,8 @@ class RewardModelTrainer(ABC):
 
                 # step bar
                 logs_dict = self.strategy.all_reduce(logs_dict)
+                acc_sum += logs_dict["acc"]
+                loss_sum += logs_dict["loss"]
                 step_bar.set_postfix(logs_dict)
                 step_bar.update()
 
