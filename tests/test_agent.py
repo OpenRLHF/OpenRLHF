@@ -70,6 +70,37 @@ def test_remote_rewards_distribute_nonempty_shards(monkeypatch, query_count, rou
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("status,attempts", [(400, 1), (429, 5), (503, 5)])
+def test_remote_reward_retries_only_transient_errors(agent_modules, monkeypatch, status, attempts):
+    agent, _, _ = agent_modules
+    requests, sleeps = [], []
+
+    async def fail(request):
+        requests.append(await request.json())
+        return web.Response(status=status)
+
+    async def record_sleep(seconds):
+        sleeps.append(seconds)
+
+    async def run():
+        app = web.Application()
+        app.router.add_post("/reward", fail)
+        async with TestServer(app) as server:
+            executor = agent.SingleTurnAgentExecutor(remote_rm_url=str(server.make_url("/reward")))
+            monkeypatch.setattr(
+                agent,
+                "asyncio",
+                SimpleNamespace(sleep=record_sleep, create_task=asyncio.create_task, gather=asyncio.gather),
+            )
+            with pytest.raises(RuntimeError) as exc:
+                await executor._fetch_rewards_via_http(["query"], ["prompt"], ["label"])
+            assert len(requests) == attempts
+            assert len(sleeps) == attempts - 1
+            assert exc.value.__cause__.status == status
+
+    asyncio.run(run())
+
+
 @pytest.fixture
 def agent_modules(monkeypatch):
     # Exercise the executor and reward pipeline without launching GPU workers.
