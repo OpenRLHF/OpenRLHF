@@ -138,3 +138,24 @@ def test_slurm_launchers_preserve_training_exit_status(tmp_path, monkeypatch, sc
     log = next(work.rglob("*.log")).read_text()
     assert "training-step" in log
     assert "Job 123 stopped" in log
+
+
+@pytest.mark.parametrize(
+    "source,parser",
+    [
+        ("cli/train_sft.py", "train_sft"),
+        ("cli/train_rm.py", "train_rm"),
+        ("cli/train_dpo.py", "train_dpo"),
+        ("cli/train_ppo_ray.py", "train_ppo_ray"),
+        ("utils/agent.py", "train_ppo_ray"),
+    ],
+)
+def test_flags_named_in_messages_are_accepted(source, parser):
+    """A warning or error that names a renamed flag sends users to an option the CLI rejects."""
+    tree = ast.parse((ROOT / "openrlhf" / source).read_text())
+    mentioned = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            mentioned |= {flag.rstrip(".") for flag in _flags_in(node.value)}
+    unknown = mentioned - _accepted_flags(CLI_DIR / f"{parser}.py")
+    assert not unknown, f"{source} mentions flags that openrlhf.cli.{parser} does not accept: {sorted(unknown)}"

@@ -48,7 +48,9 @@ class RolloutRayActor:
             bundle_indices=bundle_indices,
             num_gpus=kwargs.pop("num_gpus"),
         )
-        self._configure_vllm_env(version, vllm, kwargs.pop("full_determinism", False))
+        self._configure_vllm_env(
+            version, vllm, kwargs.pop("full_determinism", False), kwargs.pop("reload_mode", "layerwise")
+        )
         self._transfer_rank_offset = kwargs.pop("transfer_rank_offset")
 
         # Execution mode mapping:
@@ -88,13 +90,14 @@ class RolloutRayActor:
             os.environ["VLLM_RAY_BUNDLE_INDICES"] = ",".join(map(str, bundle_indices))
             print(f"creating LLM with bundle_indices={bundle_indices}")
 
-    def _configure_vllm_env(self, version, vllm, full_determinism: bool):
+    def _configure_vllm_env(self, version, vllm, full_determinism: bool, reload_mode: str):
         assert version.parse(vllm.__version__) > version.parse(
             "0.8.5"
         ), "Streaming VLLM version must be greater than 0.8.5"
 
         if version.parse(vllm.__version__) >= version.parse("0.9.0"):
             os.environ["VLLM_ALLOW_INSECURE_SERIALIZATION"] = "1"
+        os.environ["VLLM_RELOAD_MODE"] = reload_mode  # --vllm.reload_mode
 
         if full_determinism:
             # https://github.com/vllm-project/vllm/blob/effc5d24fae10b29996256eb7a88668ff7941aed/examples/offline_inference/reproduciblity.py#L11
@@ -218,9 +221,11 @@ def create_vllm_engines(
     gpu_memory_utilization=None,
     vllm_enable_sleep=False,
     logprobs_mode=None,
+    max_logprobs: int = 1,
     agent_func_path: Optional[str] = None,
     remote_rm_url: Optional[str] = None,
     max_images_per_prompt: int = 0,
+    reload_mode: str = "layerwise",
 ):
     """Spin up a set of vLLM Ray actors with consistent placement."""
     # Detect VLM pad token IDs once, shared across all engines.
@@ -274,6 +279,7 @@ def create_vllm_engines(
             "dtype": "bfloat16",
             "trust_remote_code": True,
             "full_determinism": full_determinism,
+            "reload_mode": reload_mode,
             "gpu_memory_utilization": gpu_memory_utilization,
             "bundle_indices": bundle_indices,
             "num_gpus": 0.2 if use_hybrid_engine else 1,
@@ -293,7 +299,7 @@ def create_vllm_engines(
 
         if logprobs_mode:
             actor_kwargs["logprobs_mode"] = logprobs_mode
-            actor_kwargs["max_logprobs"] = 1
+            actor_kwargs["max_logprobs"] = max_logprobs  # score centering records the sampler's top-k
             assert version.parse(vllm.__version__) > version.parse(
                 "0.10.0"
             ), "vLLM > 0.10.0 is required for logprobs_mode"

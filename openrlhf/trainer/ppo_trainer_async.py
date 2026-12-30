@@ -91,6 +91,7 @@ class GenerateSamplesActor:
         eval_kwargs = self.generate_kwargs.copy()
         eval_kwargs["temperature"] = self.args.eval.temperature
         eval_kwargs["n_samples_per_prompt"] = self.args.eval.n_samples_per_prompt
+        eval_kwargs["top_logprobs"] = 0  # eval never trains
 
         samples_list = self.samples_generator.generate_eval_samples(**eval_kwargs)
         logs = compute_eval_metrics(self.eval_dataloader, samples_list, self.args.eval.n_samples_per_prompt)

@@ -72,3 +72,21 @@ def test_balance_experiences_preserves_divisible_and_ragged_batches(sample_count
     assert all(size > 0 for size in batch_sizes)
     assert sum(batch_sizes) == sample_count
     assert sorted(output_prompts) == sorted(f"sample-{index}" for index in range(sample_count))
+
+
+def test_sequence_last_step_fields_ride_the_padding_machinery():
+    # Score centering stores the sampler's top-k per step as (B, k, A): concat, split, unpad and
+    # re-batch must treat the last axis as the step axis, like the (B, A) fields.
+    def sample(length):
+        experience = _make_experience(length, length)
+        experience.rollout_top_ids = torch.arange(3 * (length - 1)).view(1, 3, length - 1)
+        return experience
+
+    batch = Experience.concat_experiences([sample(4), sample(2)], pad_token_id=0)
+    assert batch.rollout_top_ids.shape == (2, 3, 3)
+
+    items = _experience_module.remove_padding_in_sequences(_experience_module.split_experience_batch(batch))
+    assert [tuple(item.rollout_top_ids.shape) for item in items] == [(3, 3), (3, 1)]
+    assert items[1].rollout_top_ids.tolist() == [[0], [1], [2]]
+
+    assert _experience_module.make_experience_batch(items).rollout_top_ids.shape == (2, 3, 3)

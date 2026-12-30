@@ -7,6 +7,7 @@ from tqdm import tqdm
 
 from openrlhf.models import DPOLoss
 from openrlhf.utils.distributed_sampler import DistributedSampler
+from openrlhf.utils.logging_utils import wandb_config
 
 
 class DPOTrainer(ABC):
@@ -86,7 +87,7 @@ class DPOTrainer(ABC):
                 project=strategy.args.logger.wandb.project,
                 group=strategy.args.logger.wandb.group,
                 name=strategy.args.logger.wandb.run_name,
-                config=strategy.args.__dict__,
+                config=wandb_config(strategy.args),
                 reinit=True,
             )
 
@@ -182,8 +183,6 @@ class DPOTrainer(ABC):
                 self.strategy.optimizer_step(self.optimizer, self.model, self.scheduler)
 
                 acc = (chosen_reward > reject_reward).float().mean().item()
-                acc_sum += acc
-                loss_sum += preference_loss.item()
                 # dpo logs
                 logs_dict = {
                     "loss": preference_loss.item(),
@@ -197,6 +196,8 @@ class DPOTrainer(ABC):
                     logs_dict["nll_loss"] = nll_loss.item()
                 # step bar
                 logs_dict = self.strategy.all_reduce(logs_dict)
+                acc_sum += logs_dict["acc"]
+                loss_sum += logs_dict["loss"]
                 step_bar.set_postfix(logs_dict)
                 step_bar.update()
 
