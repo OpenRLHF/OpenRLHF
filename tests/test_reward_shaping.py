@@ -377,3 +377,56 @@ def test_reinforce_processing_preserves_masked_kl_and_policy_gradient(maker_modu
 
     torch.testing.assert_close(result.returns * result.action_mask, torch.tensor([[0.3, 0.0, 0.8]]))
     torch.testing.assert_close(log_probs.grad, torch.tensor([[0.125, 0.0, -0.125]]))
+
+
+def _run_clip_case(maker_module, rewards, clip_range, estimator):
+    maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
+    maker.advantage_estimator = estimator
+    maker.kl_ctl = SimpleNamespace(value=0.0)
+    maker.strategy = SimpleNamespace(
+        args=SimpleNamespace(
+            rollout=SimpleNamespace(n_samples_per_prompt=len(rewards)),
+            reward=SimpleNamespace(clip_range=clip_range),
+            algo=SimpleNamespace(
+                advantage=SimpleNamespace(estimator=estimator, gamma=1.0, lambd=1.0, no_std_norm=True)
+            ),
+        )
+    )
+    experience = Experience(
+        index=list(range(len(rewards))),
+        rewards=torch.tensor(rewards, dtype=torch.float32),
+        action_mask=torch.ones(len(rewards), 1),
+        kl=torch.zeros(len(rewards), 1),
+        values=torch.zeros(len(rewards), 1),
+        info={},
+    )
+    return maker.compute_advantages_and_returns([experience])[0]
+
+
+def test_reward_clip_does_not_cap_group_norm_advantages(maker_module):
+    # One winner in a group of 128 binary rewards has a group_norm advantage
+    # of about 11.2. The default reward clip range (-10, 10) bounds the raw
+    # reward, so it must not cap the shaped advantage or shift the group mean.
+    rewards = [1.0] + [0.0] * 127
+    result = _run_clip_case(maker_module, rewards, (-10.0, 10.0), "group_norm")
+    group = torch.tensor(rewards)
+    expected = (group - group.mean()) / (group.std() + 1e-9)
+    torch.testing.assert_close(result.advantages[:, 0], expected)
+    assert result.advantages[0, 0] > 10.0
+
+
+def test_reward_clip_to_reward_bounds_keeps_negative_advantages(maker_module):
+    # Clipping to the raw reward bounds (0, 1) for binary rewards must not
+    # zero out the negative shaped advantages of the losing samples.
+    rewards = [1.0, 0.0, 0.0, 0.0]
+    result = _run_clip_case(maker_module, rewards, (0.0, 1.0), "group_norm")
+    group = torch.tensor(rewards)
+    expected = (group - group.mean()) / (group.std() + 1e-9)
+    torch.testing.assert_close(result.advantages[:, 0], expected)
+    assert (result.advantages[1:, 0] < 0).all()
+
+
+def test_reward_clip_still_bounds_raw_rewards(maker_module):
+    # A raw reward above the clip bound is still clipped before shaping.
+    result = _run_clip_case(maker_module, [100.0], (-10.0, 10.0), "reinforce")
+    torch.testing.assert_close(result.returns[:, 0], torch.tensor([10.0]))
