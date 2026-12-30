@@ -29,7 +29,7 @@ RUN apt-get -y install build-essential git ca-certificates cuda-compat-13-0 pyth
 # Debian's pip, setuptools and wheel cannot be upgraded in place, so current ones are layered over them.
 RUN pip install --ignore-installed pip setuptools wheel
 # Keep the training and rollout stacks on one resolver-selected PyTorch/CUDA ABI.
-RUN pip install vllm==0.34.0 deepspeed==0.20.1 transformers==5.22.2
+RUN pip install vllm==0.36.0 deepspeed==0.20.4 transformers==5.22.2
 # Build the FlashAttention 2 package after vLLM has installed its exact PyTorch dependency,
 # so the extension uses the same ABI; PyTorch 2.14 headers need C++20, while flash-attn still
 # passes -std=c++17. pip alone gets FlashAttention 2 as a prebuilt Hub kernel; the package

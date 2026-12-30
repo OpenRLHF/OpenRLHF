@@ -3,6 +3,7 @@ import math
 import sys
 import types
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 import torch
@@ -42,6 +43,7 @@ _loss_module = _load_loss_module()
 _loss_utils_module = _load_loss_utils_module()
 PolicyLoss = _loss_module.PolicyLoss
 aggregate_loss = _loss_module.aggregate_loss
+compute_approx_kl = sys.modules[f"{_TEST_PACKAGE}.utils"].compute_approx_kl
 get_loss_batch_info = _loss_utils_module.get_loss_batch_info
 iter_grad_accum_global_norm = _loss_utils_module.iter_grad_accum_global_norm
 
@@ -229,7 +231,7 @@ def test_seq_mask_gates_on_the_per_sequence_geometric_mean_ratio():
         logp, logp, torch.ones(2, 2), action_mask=torch.ones(2, 2), rollout_log_probs=rollout
     )
     torch.testing.assert_close(loss, -torch.tensor([1.0, -1.0]).exp().sum() / 4)
-    torch.testing.assert_close(filt, torch.tensor(0.5))
+    torch.testing.assert_close(filt, torch.tensor([0.0, 1.0]))  # one flag per sequence
 
 
 def test_binary_kl_trust_region_masks_tokens_and_sequences():
@@ -247,14 +249,14 @@ def test_binary_kl_trust_region_masks_tokens_and_sequences():
     seq = PolicyLoss(is_correction_level="seq", is_correction_gating="binary_kl", is_correction_threshold=[0, 3e-3])
     loss, _, _, _, filt = seq(logp, logp, adv, action_mask=mask, rollout_log_probs=mu)
     torch.testing.assert_close(loss, torch.tensor(0.0))
-    torch.testing.assert_close(filt, torch.tensor(1.0))
+    torch.testing.assert_close(filt, torch.tensor([1.0]))
     # Two-sided: pi << mu on the sampled token is dropped just the same.
     _, _, _, _, filt = seq(mu, mu, adv, action_mask=mask, rollout_log_probs=logp)
-    torch.testing.assert_close(filt, torch.tensor(1.0))
+    torch.testing.assert_close(filt, torch.tensor([1.0]))
     # A tiny mismatch (pi=0.5 vs mu=0.505, binary KL ~5e-5) stays inside delta=3e-3.
     close = torch.full((1, 2), math.log(0.5))
     _, _, _, _, filt = seq(close, close, adv, action_mask=mask, rollout_log_probs=torch.full((1, 2), math.log(0.505)))
-    torch.testing.assert_close(filt, torch.tensor(0.0))
+    torch.testing.assert_close(filt, torch.tensor([0.0]))
 
 
 def test_tv_trust_region_masks_by_sampled_token_probability_gap():
@@ -289,3 +291,197 @@ def test_seq_mean_token_mean_weighs_every_sequence_the_same():
     torch.testing.assert_close(loss, torch.tensor(-1.5))
     loss.backward()
     torch.testing.assert_close(logp.grad, torch.tensor([[-0.5, -0.5], [-0.5, 0.0]]))
+
+
+def test_reinforce_k_flags_reproduce_the_paper_loss():
+    # REINFORCE-K is a composition of flags (examples/scripts/train_reinforce_k_ray_agent_async.sh):
+    # unclipped token-level IS with seq-mean-token-mean, plus the k2 KL loss against the rollout
+    # log-probs (--algo.kl.ref rollout). Its value and gradient must equal the paper's loss.
+    torch.manual_seed(0)
+    beta = 1e-3
+    mask = torch.tensor([[1.0, 1.0, 1.0, 0.0], [1.0, 1.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]])
+    logp = (-torch.rand(3, 4)).requires_grad_(True)
+    logq = logp.detach() + 0.3 * torch.randn(3, 4)  # what vLLM returned for the sampled tokens
+    adv = torch.randn(3, 1)
+
+    log_w = (logp - logq).masked_fill(mask == 0, 0.0)
+    pg = ((-adv * log_w.exp() * mask).sum(1) / mask.sum(1)).mean()
+    expected = pg + beta * (0.5 * log_w**2).sum() / mask.sum()
+
+    loss_fn = PolicyLoss(
+        token_level_loss=False, is_correction_level="token", is_correction_threshold=[0.0, float("inf")]
+    )
+    # One optimizer step per rollout batch: the old log-probs are the current ones, so the PPO ratio is 1.
+    actor_loss, _, _, _, is_filter_ratio = loss_fn(
+        logp, logp.detach(), adv.expand_as(mask), action_mask=mask, rollout_log_probs=logq
+    )
+    loss = actor_loss + beta * aggregate_loss(compute_approx_kl(logp, logq, kl_estimator="k2"), mask)
+
+    assert is_filter_ratio == 0  # a threshold of inf masks nothing
+    torch.testing.assert_close(loss, expected)
+    (grad,) = torch.autograd.grad(loss, logp, retain_graph=True)
+    (expected_grad,) = torch.autograd.grad(expected, logp)
+    torch.testing.assert_close(grad, expected_grad)
+
+
+def _load_trainer(monkeypatch, name):
+    """Load a Ray trainer module with its real losses, but without Ray, vLLM, or DeepSpeed."""
+    root = Path(__file__).resolve().parents[1] / "openrlhf"
+    for module in (
+        "deepspeed",
+        "ray",
+        "vllm",
+        "vllm.distributed",
+        "vllm.distributed.weight_transfer",
+        "vllm.distributed.weight_transfer.ipc_engine",
+        "vllm.distributed.weight_transfer.nccl_engine",
+        "vllm.utils",
+        "vllm.utils.network_utils",
+        "openrlhf.models",
+        "openrlhf.trainer.ppo_utils",
+        "openrlhf.trainer.ray",
+        "openrlhf.trainer.ray.launcher",
+        "openrlhf.utils",
+        "openrlhf.utils.deepspeed",
+        "openrlhf.utils.deepspeed.deepspeed_utils",
+        "openrlhf.utils.distributed_util",
+        "openrlhf.utils.logging_utils",
+        "openrlhf.utils.utils",
+        "openrlhf.utils.vlm_utils",
+    ):
+        monkeypatch.setitem(sys.modules, module, MagicMock())
+    sys.modules["ray"].remote.side_effect = lambda obj=None, **_: (lambda cls: cls) if obj is None else obj
+    sys.modules["vllm.distributed.weight_transfer"].WeightSource = object
+    sys.modules["openrlhf.trainer.ray.launcher"].BaseModelActor = object
+    for loss in ("PolicyLoss", "ValueLoss", "aggregate_loss"):
+        setattr(sys.modules["openrlhf.models"], loss, getattr(_loss_module, loss))
+    monkeypatch.setitem(sys.modules, "openrlhf.models.utils", sys.modules[f"{_TEST_PACKAGE}.utils"])
+    monkeypatch.setitem(sys.modules, "openrlhf.utils.loss_utils", _loss_utils_module)
+
+    for module, path in (
+        ("openrlhf.trainer.ppo_utils.experience", root / "trainer" / "ppo_utils" / "experience.py"),
+        (f"openrlhf.trainer.ray.{name}", root / "trainer" / "ray" / f"{name}.py"),
+    ):
+        spec = importlib.util.spec_from_file_location(module, path)
+        loaded = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, module, loaded)
+        spec.loader.exec_module(loaded)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: "cpu")
+    return loaded
+
+
+class _ReplayBuffer(list):
+    """Two micro-batches of one optimizer step."""
+
+    sample_batch_size = 1
+    collate_fn = staticmethod(lambda batch: batch[0])
+    dynamic_batch_num_tokens = [5.0, 5.0]
+    dynamic_global_batch_size = [3.0, 3.0]
+    dynamic_sample_loss_scale = [2 / 3, 1 / 3]
+    dynamic_optimizer_step = [0, 1]
+
+    def setup_dynamic_batch(self, strategy):
+        pass
+
+
+def _trainer(monkeypatch, module_name, class_name, dynamic_batch, **attrs):
+    module = _load_trainer(monkeypatch, module_name)
+    trainer = getattr(module, class_name).__new__(getattr(module, class_name))
+    trainer.args = types.SimpleNamespace(
+        train=types.SimpleNamespace(dynamic_batch_enable=dynamic_batch),
+        ds=types.SimpleNamespace(tensor_parallel_size=1),
+        actor=types.SimpleNamespace(entropy_coef=0.0, aux_loss_coef=0.0),
+        algo=types.SimpleNamespace(
+            kl=types.SimpleNamespace(use_loss=True, init_coef=0.1, estimator="k1", unbiased_gradient=False, ref="base")
+        ),
+    )
+    trainer.strategy = MagicMock(ring_attn_group=None, accumulated_gradient=2, ds_device_mesh=None)
+    trainer.strategy.is_rank_0.return_value = False
+    trainer.strategy.all_reduce.side_effect = lambda status: status
+    trainer.strategy.get_grad_norm.return_value = 0.0
+    trainer.max_epochs = 2
+    trainer.aux_loss = False
+    trainer.dataloader_pin_memory = False
+
+    # Per-token values 1..5, in sequences of 3, 1, 1 and 0 tokens.
+    batches = [
+        (torch.tensor([[1.0, 2.0, 3.0], [4.0, 0.0, 0.0]]), torch.tensor([[1, 1, 1], [1, 0, 0]])),
+        (torch.tensor([[5.0], [0.0]]), torch.tensor([[1], [0]])),
+    ]
+    trainer.replay_buffer = _ReplayBuffer(
+        module.Experience(
+            sequences=token_values,
+            action_mask=mask,
+            action_log_probs=torch.zeros_like(token_values),
+            base_action_log_probs=-token_values,
+            advantages=-token_values,
+            values=torch.zeros_like(token_values),
+            returns=token_values,
+        )
+        for token_values, mask in batches
+    )
+    for name, value in attrs.items():
+        setattr(trainer, name, value)
+    return trainer
+
+
+def _actor_trainer(monkeypatch, dynamic_batch, token_level_loss):
+    def actor(token_values, action_mask, **_):
+        log_probs = torch.zeros_like(token_values, requires_grad=True)
+        return log_probs, types.SimpleNamespace(entropy=2 * token_values)
+
+    return _trainer(
+        monkeypatch,
+        "ppo_actor",
+        "ActorPPOTrainer",
+        dynamic_batch,
+        actor=MagicMock(side_effect=actor),
+        ema_model=None,
+        actor_optim=None,
+        actor_scheduler=MagicMock(**{"get_last_lr.return_value": [0.0]}),
+        actor_loss_fn=PolicyLoss(token_level_loss=token_level_loss),
+    )
+
+
+@pytest.mark.parametrize("dynamic_batch", [True, False])
+@pytest.mark.parametrize("token_level_loss,policy_loss", [(True, 3.0), (False, (2.0 + 4.0 + 5.0) / 3)])
+def test_logged_actor_losses_are_means_over_the_optimizer_step(
+    monkeypatch, dynamic_batch, token_level_loss, policy_loss
+):
+    status = _actor_trainer(monkeypatch, dynamic_batch, token_level_loss).ppo_train(kl_ctl=0.1)
+
+    assert status["kl"] == pytest.approx(3.0)
+    assert status["entropy_loss"] == pytest.approx(6.0)
+    assert status["policy_loss"] == pytest.approx(policy_loss)
+
+
+def test_logged_actor_losses_are_means_over_the_ranks(monkeypatch):
+    trainer = _actor_trainer(monkeypatch, dynamic_batch=False, token_level_loss=True)
+    loss_batch_info = {"dp_size": 2, "batch_num_tokens": 5.0, "global_batch_size": 3.0}
+
+    ranks = [trainer.training_step(experience, 0.1, 0, loss_batch_info) for experience in trainer.replay_buffer]
+
+    for name, mean in {"kl": 3.0, "entropy_loss": 6.0, "policy_loss": 3.0}.items():
+        total = sum(rank["metrics"][name].item() * rank["num_action_tokens"] for rank in ranks)
+        assert total / 5 == pytest.approx(mean)
+
+
+@pytest.mark.parametrize("dynamic_batch", [True, False])
+def test_logged_critic_loss_is_the_mean_over_the_optimizer_step(monkeypatch, dynamic_batch):
+    def critic(token_values, **_):
+        return torch.zeros_like(token_values, requires_grad=True), types.SimpleNamespace(aux_loss=0)
+
+    trainer = _trainer(
+        monkeypatch,
+        "ppo_critic",
+        "CriticPPOTrainer",
+        dynamic_batch,
+        critic=MagicMock(side_effect=critic),
+        critic_optim=None,
+        critic_scheduler=MagicMock(**{"get_last_lr.return_value": [0.0]}),
+        critic_loss_fn=_loss_module.ValueLoss(),
+    )
+
+    status = trainer.ppo_train()
+
+    assert status["critic_loss"] == pytest.approx(0.5 * sum(x**2 for x in range(1, 6)) / 5)

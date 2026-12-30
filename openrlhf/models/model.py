@@ -10,7 +10,7 @@ from transformers.integrations.deepspeed import HfDeepSpeedConfig
 
 from openrlhf.utils.logging_utils import init_logger
 
-from .ring_attn_utils import gather_and_pad_tensor, unpad_and_slice_tensor
+from .ring_attn_utils import gather_and_pad_tensor, packed_sequence_kwargs, unpad_and_slice_tensor
 from .utils import set_z3_leaf_modules
 
 logger = init_logger(__name__)
@@ -213,7 +213,9 @@ def _get_reward_model(base_pretrained_model, base_llm_model, value_head_prefix="
             batch, seqlen = input_ids.size()
             eos_indices = attention_mask.size(1) - 1 - attention_mask.long().fliplr().argmax(dim=1, keepdim=True)
             forward_attention_mask = attention_mask
+            packed_kwargs = {}
             if self.packing_samples:
+                packed_kwargs = packed_sequence_kwargs(self.config, attention_mask, ring_attn_group)
                 input_ids, position_ids, _, ring_attn_pad_len, indices = unpad_and_slice_tensor(
                     input_ids, attention_mask, ring_attn_group
                 )
@@ -224,7 +226,7 @@ def _get_reward_model(base_pretrained_model, base_llm_model, value_head_prefix="
                 position_ids.masked_fill_(attention_mask == 0, 1)
 
             outputs = getattr(self, self.base_model_prefix)(
-                input_ids, attention_mask=forward_attention_mask, position_ids=position_ids
+                input_ids, attention_mask=forward_attention_mask, position_ids=position_ids, **packed_kwargs
             )
             last_hidden_states = outputs["last_hidden_state"]
 
@@ -280,7 +282,9 @@ def _get_critic_model(base_pretrained_model, base_llm_model, value_head_prefix="
         ) -> torch.Tensor:
             batch, seqlen = input_ids.size()
             forward_attention_mask = attention_mask
+            packed_kwargs = {}
             if self.packing_samples:
+                packed_kwargs = packed_sequence_kwargs(self.config, attention_mask, ring_attn_group)
                 input_ids, position_ids, _, ring_attn_pad_len, indices = unpad_and_slice_tensor(
                     input_ids, attention_mask, ring_attn_group
                 )
@@ -291,7 +295,7 @@ def _get_critic_model(base_pretrained_model, base_llm_model, value_head_prefix="
                 position_ids.masked_fill_(attention_mask == 0, 1)
 
             outputs = getattr(self, self.base_model_prefix)(
-                input_ids, attention_mask=forward_attention_mask, position_ids=position_ids
+                input_ids, attention_mask=forward_attention_mask, position_ids=position_ids, **packed_kwargs
             )
 
             if action_mask is None:

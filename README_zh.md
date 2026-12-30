@@ -53,6 +53,7 @@ OpenRLHF 是**首个**结合 **Ray + vLLM 分布式架构**与**统一 Agent 设
 <details>
 <summary>展开新闻</summary>
 
+- [2026/12] OpenRLHF 支持 [REINFORCE-K](https://www.alphaxiv.org/abs/2612.reinforce-k-asynchronous-rl) — 基于 KL 正则重要性采样的稳定异步 RL：对 vLLM logprob 使用精确、不裁剪的重要性权重，再加一项指向 rollout 策略的 reverse-KL 惩罚，仅由配置组合实现（`--algo.kl.ref rollout`，无需参考模型）。训练脚本：[train_reinforce_k_ray_agent_async.sh](./examples/scripts/train_reinforce_k_ray_agent_async.sh)
 - [2026/9] OpenRLHF 支持 [FlashREINFORCE](https://www.researchgate.net/publication/414274571_FlashREINFORCE_FLASHREINFORCE_CRITIC-FREE_SINGLE-ROLLOUT_ASYNCHRONOUS_RL_FOR_AGENTIC_LANGUAGE_MODELS) — 面向 agentic 语言模型的无 critic、单 rollout 异步 RL，仅由配置组合实现（`--algo.advantage.estimator flash_reinforce`、基于 vLLM logprob 的 binary-KL 信任域、样本均值聚合）。训练脚本：[train_flash_reinforce_ray_agent_async.sh](./examples/scripts/train_flash_reinforce_ray_agent_async.sh)
 - [2026/4] OpenRLHF 0.10 新增 **多轮 VLM RL** — 支持 prompt 和环境反馈（如截图）中均包含图像的多步交互。示例：[vlm_multiturn_agent.py](./examples/python/vlm_multiturn_agent.py)
 - [2026/4] OpenRLHF 0.10 新增 **VLM（视觉语言模型）RLHF 支持** — 支持 Qwen3.5 等 VLM 的端到端图像输入训练。训练脚本：[train_vlm_math_hybrid_engine.sh](./examples/scripts/train_vlm_math_hybrid_engine.sh)
@@ -190,6 +191,7 @@ OpenRLHF 实现了 **PPO、REINFORCE++、REINFORCE++-baseline、GRPO、RLOO**，
 | **GRPO** | `group_norm` | 组归一化 | 基于批次的训练 |
 | **Dr. GRPO** | `dr_grpo` | 简化的 GRPO | 移除局部 `/std` 归一化 |
 | **FlashREINFORCE** | `flash_reinforce` | 无 critic 的单 rollout RL：batch 均值基线 + 基于 vLLM logprob 的 binary-KL 信任域 | 每个 prompt 只采 1 条的异步 agentic RL（[脚本](examples/scripts/train_flash_reinforce_ray_agent_async.sh)） |
+| **REINFORCE-K** | `dr_grpo` + `--algo.kl.ref rollout` | 基于 vLLM logprob 的不裁剪 token 级 IS + 指向 rollout 策略的 reverse-KL 惩罚；无需参考模型 | vLLM 与 trainer 的 token 概率不一致的异步 RL（[脚本](examples/scripts/train_reinforce_k_ray_agent_async.sh)） |
 
 </details>
 
@@ -297,12 +299,14 @@ docker run --runtime=nvidia -it --rm --shm-size="10g" --cap-add=SYS_ADMIN \
 
 # 2. 安装 OpenRLHF（选择一个）
 pip install openrlhf                    # 基础
-pip install openrlhf[vllm]              # + vLLM 0.34.0（推荐）
+pip install openrlhf[vllm]              # + vLLM 0.36.0（推荐）
 pip install openrlhf[vllm_latest]       # + 最新 vLLM
 pip install openrlhf[vllm,ring,liger]   # + 所有优化
 ```
 
 FlashAttention 2 以预编译内核的形式提供，由 transformers 在首次使用时从 Hugging Face Hub 下载（约 1 GB），无需编译。RingAttention、无法联网的集群，以及 NVIDIA 驱动低于 580 的主机，请改用 [Dockerfile](./dockerfile/Dockerfile) 构建的镜像，`docker build -t openrlhf dockerfile`：它自带 FlashAttention 2 软件包本身和 CUDA 向前兼容库。
+
+Qwen3.5 含线性注意力层：开启 `--ds.packing_samples` 时还需要两个包，`pip install flash-linear-attention causal-conv1d`（后者需编译约 10 分钟）。缺少时 transformers 会报错提示安装。
 
 **替代方案：从源码安装**
 
@@ -313,7 +317,7 @@ pip install -e .
 ```
 
 > [!TIP]
-> 我们推荐 **vLLM 0.34.0+** 以获得最佳性能。参见 [Dockerfiles](./dockerfile/) 和 [Nvidia-Docker 安装脚本](./examples/scripts/nvidia_docker_install.sh)。
+> 我们推荐 **vLLM 0.36.0+** 以获得最佳性能。参见 [Dockerfiles](./dockerfile/) 和 [Nvidia-Docker 安装脚本](./examples/scripts/nvidia_docker_install.sh)。
 
 ### 准备数据集
 
@@ -500,6 +504,8 @@ ray job submit --address="http://127.0.0.1:8265" \
 # --algo.advantage.is_correction_mode mask                      # 越界处理：mask（ICEPOP / seq-mask-tis）| clip（TIS，仅 token 级）
 # --algo.advantage.is_correction_gating ratio                   # 门控统计量：ratio（IS 权重）| binary_kl | tv（采样 token 上的信任域）
 # --algo.advantage.is_correction_threshold 0.5 5.0              # 门控统计量的 [low, high] 区间；只给一个值表示仅上界
+# --algo.advantage.score_centering_top_k 32                     # Score centering：不需要 IS 比值的 off-policy 修正，使用 vLLM 采样分布的 top-k（单独使用，或配合 is_correction_level token）
+# --algo.kl.use_loss --algo.kl.estimator k2 --algo.kl.ref rollout  # KL loss 以 vLLM rollout logprob 为参考，而不是参考模型（REINFORCE-K）
 # --ckpt.best_metric_key eval_default_pass1                # 按评估指标保存最佳检查点（留空自动探测首个 pass1，'none' 禁用）
 # --actor.policy_loss_type gspo                             # 使用 GSPO 策略损失变体（默认为 'ppo'）
 ```
