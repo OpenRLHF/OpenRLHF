@@ -95,6 +95,7 @@ class Actor(nn.Module):
     ) -> None:
         super().__init__()
         self.temperature = temperature
+        self.packing_samples = packing_samples
 
         if isinstance(pretrain_or_model, str):
             # Support multiple attention mechanism implementations
@@ -209,9 +210,6 @@ class Actor(nn.Module):
             # https://github.com/huggingface/transformers/issues/26877
             # Use `model.generate(use_cache=True)` instead.`
             self.model.config.use_cache = False
-
-            # packing samples using Flash Attention 2
-            self.packing_samples = packing_samples
         else:
             self.model = pretrain_or_model
 
