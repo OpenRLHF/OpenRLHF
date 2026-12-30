@@ -157,6 +157,32 @@ def unpad_and_slice_tensor(sequences, attention_mask, ring_attn_group):
     return sequences, position_ids, rolled_sequences, ring_attn_pad_len, indices
 
 
+def packed_sequence_kwargs(config, attention_mask, ring_attn_group):
+    """
+    Extra model inputs that mark where each sample of a packed row ends, in the form of
+    transformers' DataCollatorWithFlattening.
+
+    Attention reads the boundaries from position_ids. Linear-attention layers (Qwen3.5 GatedDeltaNet)
+    read only these inputs: without them the state of one sample runs into the next. Other models
+    need nothing extra.
+    """
+    text_config = getattr(config, "text_config", config)
+    if "linear_attention" not in (getattr(text_config, "layer_types", None) or ()):
+        return {}
+    assert ring_attn_group is None, "RingAttention does not support linear-attention layers such as Qwen3.5."
+    seq_lens = attention_mask.sum(dim=-1, dtype=torch.int32)
+    cu_seq_lens = torch.nn.functional.pad(seq_lens.cumsum(0, dtype=torch.int32), (1, 0))
+    seq_idx = torch.arange(len(seq_lens), dtype=torch.int32, device=seq_lens.device).repeat_interleave(seq_lens)
+    max_length = seq_lens.max().item()
+    return {
+        "seq_idx": seq_idx.unsqueeze(0),
+        "cu_seq_lens_q": cu_seq_lens,
+        "cu_seq_lens_k": cu_seq_lens,
+        "max_length_q": max_length,
+        "max_length_k": max_length,
+    }
+
+
 def gather_and_pad_tensor(tensor, ring_attn_group, ring_attn_pad_len, indices, batch, seqlen):
     """
     Gather and pad tensor data (such as logits, log_probs, etc.).

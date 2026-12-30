@@ -302,6 +302,8 @@ pip install openrlhf[vllm,ring,liger]   # + すべての最適化
 
 FlashAttention 2はビルド済みカーネルとして提供され、transformersが初回使用時にHugging Face Hubからダウンロードするため（約1 GB）、コンパイルは不要です。RingAttention、インターネットに接続できないクラスター、およびNVIDIAドライバーが580より古いホストでは、代わりに[Dockerfile](./dockerfile/Dockerfile)でビルドしたイメージを使用してください：`docker build -t openrlhf dockerfile`。このイメージにはFlashAttention 2パッケージ自体とCUDA前方互換ライブラリが含まれています。
 
+Qwen3.5は線形アテンション層を持つため、`--ds.packing_samples`には追加で2つのパッケージが必要です：`pip install flash-linear-attention causal-conv1d`（後者はコンパイルに約10分かかります）。未インストールの場合はtransformersがインストールを求めるエラーを出します。
+
 **代替：ソースからインストール**
 
 ```bash
