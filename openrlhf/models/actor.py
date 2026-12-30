@@ -9,7 +9,7 @@ from peft.tuners.lora import LoraLayer
 from transformers import AutoModelForCausalLM, AutoModelForImageTextToText, BitsAndBytesConfig
 from transformers.integrations.deepspeed import HfDeepSpeedConfig
 
-from .ring_attn_utils import gather_and_pad_tensor, unpad_and_slice_tensor
+from .ring_attn_utils import gather_and_pad_tensor, packed_sequence_kwargs, unpad_and_slice_tensor
 from .utils import compute_entropy, log_probs_from_logits, set_z3_leaf_modules
 
 
@@ -210,14 +210,13 @@ class Actor(nn.Module):
             # Use `model.generate(use_cache=True)` instead.`
             self.model.config.use_cache = False
 
-            # Cache config before DeepSpeed wrapping (DS engine may expose .config as dict)
-            if self.is_vlm:
-                self._vlm_config = self.model.config
-
             # packing samples using Flash Attention 2
             self.packing_samples = packing_samples
         else:
             self.model = pretrain_or_model
+
+        # Cache config before DeepSpeed wrapping (DS engine may expose .config as dict)
+        self.config = getattr(self.model, "config", None)
 
     def forward(
         self,
@@ -237,6 +236,7 @@ class Actor(nn.Module):
         ``[B, S-1, k]``) the output also carries their log-probs, ``action_top_log_probs`` ``[B, A, k]``."""
         batch, seqlen = sequences.size()
         if self.packing_samples:
+            mm_inputs.update(packed_sequence_kwargs(self.config, attention_mask, ring_attn_group))
             sequences, position_ids, rolled_sequences, ring_attn_pad_len, indices = unpad_and_slice_tensor(
                 sequences, attention_mask, ring_attn_group
             )
@@ -254,7 +254,7 @@ class Actor(nn.Module):
                 # the full sequence including the response.  The processor only
                 # produced this for the prompt.
                 if mm_inputs:
-                    cfg = self._vlm_config
+                    cfg = self.config
                     token_type_ids = (sequences == cfg.image_token_id).to(torch.int32)
                     if getattr(cfg, "video_token_id", None) is not None:
                         token_type_ids[sequences == cfg.video_token_id] = 2

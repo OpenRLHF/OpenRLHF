@@ -307,6 +307,8 @@ pip install openrlhf[vllm,ring,liger]   # + All optimizations
 
 FlashAttention 2 comes as a prebuilt kernel that transformers downloads from the Hugging Face Hub on first use (about 1 GB), so nothing is compiled. RingAttention, clusters without internet access, and hosts whose NVIDIA driver is older than 580 need the image built from the [Dockerfile](./dockerfile/Dockerfile) instead, `docker build -t openrlhf dockerfile`: it carries the FlashAttention 2 package itself and the CUDA forward-compatibility libraries.
 
+Qwen3.5 has linear-attention layers: `--ds.packing_samples` needs two more packages for them, `pip install flash-linear-attention causal-conv1d` (the second compiles for about 10 minutes). transformers asks for them when they are missing.
+
 **Alternative: Install from source**
 
 ```bash
