@@ -206,3 +206,25 @@ def test_sampler_top_k_reaches_the_experience_step_axis(agent_modules, executor)
     # The sampled token leads every row with the log-prob the IS path reads.
     assert torch.equal(experience.rollout_top_ids[0, 0][steps], experience.sequences[0, 1:][steps])
     assert torch.equal(experience.rollout_top_log_probs[0, 0], experience.rollout_log_probs[0])
+
+
+def test_truncated_feedback_does_not_pin_full_rollout_storage(agent_modules):
+    _, samples, _ = agent_modules
+    generator = samples.SamplesGenerator.__new__(samples.SamplesGenerator)
+    ids = torch.arange(8).view(4, 2).numpy()
+    response = dict(
+        prompt="p",
+        label="l",
+        observation_tokens=list(range(4096)),
+        action_ranges=[(1, 5), (8, 12)],
+        rollout_log_probs=[0.0] * 4096,
+        rollout_top_logprobs=[(ids, -ids.astype("float32"))] * 2,
+    )
+    exp = generator._process_response_into_experience(response, max_len=4)
+    assert exp.sequences.tolist() == [[0, 1, 2, 3]]
+    assert exp.action_mask.tolist() == [[1, 1, 1]]
+    assert exp.rollout_top_ids.tolist() == [[[0, 2, 4], [1, 3, 5]]]
+    assert torch.equal(exp.rollout_top_log_probs, -exp.rollout_top_ids.float())
+    assert exp.response_length.item() == 3 and exp.total_length.item() == 4
+    for tensor in (exp.sequences, exp.attention_mask, exp.action_mask, exp.rollout_top_ids, exp.rollout_top_log_probs):
+        assert tensor.untyped_storage().nbytes() <= 4 * tensor.size(-2) * tensor.element_size()

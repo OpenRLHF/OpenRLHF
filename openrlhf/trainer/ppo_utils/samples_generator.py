@@ -250,8 +250,8 @@ class SamplesGenerator:
         """Turn a single vLLM response into an Experience."""
         truncate_length = generate_kwargs.get("max_len", 2048)
 
-        # Base rollout fields from the output.
-        tokenized_observation = response["observation_tokens"].copy()
+        # Clip before allocation so a long final environment observation is not retained by tensor views.
+        tokenized_observation = response["observation_tokens"][:truncate_length]
         tokenized_ranges = response["action_ranges"]
         reward_val = response.get("reward", None)
         score_val = response.get("scores", None)
@@ -263,10 +263,7 @@ class SamplesGenerator:
         for start, end in tokenized_ranges:
             action_mask[start:end] = 1
 
-        # Truncate everything to the configured context window.
-        sequences = sequences[:truncate_length].to("cpu")
-        attention_mask = attention_mask[:truncate_length].to("cpu")
-        action_mask = action_mask[1:truncate_length].to("cpu")
+        action_mask = action_mask[1:]
 
         # Align rollout logprobs with the truncated action span.
         if response["rollout_log_probs"] is not None:
@@ -282,13 +279,17 @@ class SamplesGenerator:
             top_ids = torch.zeros(len(tokenized_observation), k, dtype=torch.long)
             top_log_probs = torch.zeros(len(tokenized_observation), k)
             for (start, end), (ids, log_probs) in zip(tokenized_ranges, response["rollout_top_logprobs"]):
-                top_ids[start:end], top_log_probs[start:end] = torch.from_numpy(ids), torch.from_numpy(log_probs)
-            rollout_top_ids = top_ids[1:truncate_length].T.unsqueeze(0)
-            rollout_top_log_probs = top_log_probs[1:truncate_length].T.unsqueeze(0)
+                end = min(end, len(tokenized_observation))
+                if start >= end:
+                    continue
+                top_ids[start:end] = torch.from_numpy(ids[: end - start])
+                top_log_probs[start:end] = torch.from_numpy(log_probs[: end - start])
+            rollout_top_ids = top_ids[1:].T.unsqueeze(0)
+            rollout_top_log_probs = top_log_probs[1:].T.unsqueeze(0)
 
         # Collect simple stats about lengths and clipping.
         response_length = int(action_mask.sum())  # generated tokens: not the feedback between turns
-        total_length = attention_mask.float().sum()
+        total_length = len(tokenized_observation)
         is_clipped = total_length >= truncate_length
 
         # Check if response was truncated (hit max_tokens limit, finish_reason == "length")
@@ -324,6 +325,6 @@ class SamplesGenerator:
             scores=torch.tensor([score_val]) if score_val is not None else None,
             response_length=torch.tensor([response_length]),
             truncated=torch.tensor([is_truncated]),
-            total_length=torch.tensor([total_length]),
+            total_length=torch.tensor([total_length], dtype=torch.float32),
             info=info,
         )
