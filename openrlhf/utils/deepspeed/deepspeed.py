@@ -5,6 +5,7 @@ import os
 import shutil
 from abc import ABC
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import timedelta
 from functools import partial
 from typing import Optional
@@ -531,9 +532,27 @@ class DeepspeedStrategy(ABC):
             state_dict = key_replace_fn(state_dict)
         unwrapped_model.load_state_dict(state_dict, strict=strict)
 
+    @contextmanager
+    def _sync_checkpoint_errors(self):
+        """Propagate rank-zero I/O failures before peers enter the next collective."""
+        error = None
+        try:
+            yield
+        except Exception as exc:
+            error = exc
+
+        message = [f"{type(error).__name__}: {error}" if error is not None else None]
+        if dist.is_initialized():
+            dist.broadcast_object_list(message, src=0)
+        if error is not None:
+            raise error
+        if message[0] is not None:
+            raise RuntimeError(f"Checkpoint save failed on rank 0: {message[0]}")
+
     def save_model(self, model: nn.Module, tokenizer, output_dir, **kwargs) -> None:
-        if self.is_rank_0():
-            os.makedirs(output_dir, exist_ok=True)
+        with self._sync_checkpoint_errors():
+            if self.is_rank_0():
+                os.makedirs(output_dir, exist_ok=True)
 
         # save model weights for ZeRO2/3
         model_to_save = self._unwrap_model(model)
@@ -550,51 +569,52 @@ class DeepspeedStrategy(ABC):
 
             output_state_dict = clone_tensors_for_torch_save(model_to_save.state_dict())
 
-        if self.is_rank_0():
-            state_dict_keys = set(model_to_save.state_dict().keys())
-            output_state_dict_keys = set(output_state_dict.keys())
+        with self._sync_checkpoint_errors():
+            if self.is_rank_0():
+                state_dict_keys = set(model_to_save.state_dict().keys())
+                output_state_dict_keys = set(output_state_dict.keys())
 
-            # corner case for tie_word_embeddings, such as Qwen2-0.5B: ZeRO-3's
-            # consolidated state dict omits the tied lm_head weight (it shares
-            # storage with the embedding). PEFT prefixes every key with
-            # "base_model.model.", so a LoRA-wrapped save always tripped this
-            # assertion (#747) unless we match the key by suffix.
-            if getattr(model_to_save.config, "tie_word_embeddings", False):
-                state_dict_keys -= {
-                    k for k in state_dict_keys if k == "lm_head.weight" or k.endswith(".lm_head.weight")
-                }
+                # corner case for tie_word_embeddings, such as Qwen2-0.5B: ZeRO-3's
+                # consolidated state dict omits the tied lm_head weight (it shares
+                # storage with the embedding). PEFT prefixes every key with
+                # "base_model.model.", so a LoRA-wrapped save always tripped this
+                # assertion (#747) unless we match the key by suffix.
+                if getattr(model_to_save.config, "tie_word_embeddings", False):
+                    state_dict_keys -= {
+                        k for k in state_dict_keys if k == "lm_head.weight" or k.endswith(".lm_head.weight")
+                    }
 
-            assert state_dict_keys.issubset(
-                output_state_dict_keys
-            ), f"mismatch keys {output_state_dict_keys.symmetric_difference(state_dict_keys)}"
+                assert state_dict_keys.issubset(
+                    output_state_dict_keys
+                ), f"mismatch keys {output_state_dict_keys.symmetric_difference(state_dict_keys)}"
 
-            # only save peft weights https://github.com/microsoft/DeepSpeed/issues/4295
-            if isinstance(model_to_save, PeftModel):
-                model_to_save.save_pretrained(output_dir, **kwargs)
-                if self.ds_tensor_parallel_size > 1 or self.stage == 3:
-                    torch.save(
-                        get_peft_model_state_dict(model_to_save, output_state_dict),
-                        os.path.join(output_dir, "adapter_model.bin"),
+                # only save peft weights https://github.com/microsoft/DeepSpeed/issues/4295
+                if isinstance(model_to_save, PeftModel):
+                    model_to_save.save_pretrained(output_dir, **kwargs)
+                    if self.ds_tensor_parallel_size > 1 or self.stage == 3:
+                        torch.save(
+                            get_peft_model_state_dict(model_to_save, output_state_dict),
+                            os.path.join(output_dir, "adapter_model.bin"),
+                        )
+                        filename = os.path.join(output_dir, "adapter_model.safetensors")
+                        if os.path.exists(filename):
+                            os.remove(filename)
+                else:
+                    # save model
+                    model_to_save.save_pretrained(output_dir, state_dict=output_state_dict, **kwargs)
+
+                # save config
+                output_config_file = os.path.join(output_dir, "config.json")
+                model_to_save.config.to_json_file(output_config_file)
+                # A vision-language checkpoint also needs its processor to load on its own. It goes
+                # first, so the tokenizer files that end up in the checkpoint are the ones training used.
+                if hasattr(model_to_save.config, "vision_config") and not hasattr(tokenizer, "image_processor"):
+                    processor = transformers.AutoProcessor.from_pretrained(
+                        model_to_save.config.name_or_path, trust_remote_code=True
                     )
-                    filename = os.path.join(output_dir, "adapter_model.safetensors")
-                    if os.path.exists(filename):
-                        os.remove(filename)
-            else:
-                # save model
-                model_to_save.save_pretrained(output_dir, state_dict=output_state_dict, **kwargs)
-
-            # save config
-            output_config_file = os.path.join(output_dir, "config.json")
-            model_to_save.config.to_json_file(output_config_file)
-            # A vision-language checkpoint also needs its processor to load on its own. It goes
-            # first, so the tokenizer files that end up in the checkpoint are the ones training used.
-            if hasattr(model_to_save.config, "vision_config") and not hasattr(tokenizer, "image_processor"):
-                processor = transformers.AutoProcessor.from_pretrained(
-                    model_to_save.config.name_or_path, trust_remote_code=True
-                )
-                processor.save_pretrained(output_dir)
-            # save tokenizer
-            tokenizer.save_pretrained(output_dir)
+                    processor.save_pretrained(output_dir)
+                # save tokenizer
+                tokenizer.save_pretrained(output_dir)
 
         del output_state_dict
         # Explicitly release memory
@@ -706,68 +726,70 @@ class DeepspeedStrategy(ABC):
         client_state = client_state or {}
         is_best = tag is not None and tag.startswith("best")
 
-        if self.is_rank_0():
-            os.makedirs(save_dir, exist_ok=True)
+        with self._sync_checkpoint_errors():
+            if self.is_rank_0():
+                os.makedirs(save_dir, exist_ok=True)
 
-            # Remove old best checkpoints when saving a new best.
-            if is_best:
-                for d in os.listdir(save_dir):
-                    if d.startswith("best") and d != tag and os.path.isdir(os.path.join(save_dir, d)):
-                        old_best = os.path.join(save_dir, d)
-                        shutil.rmtree(old_best)
-                        self.print(f"Removed old best checkpoint {old_best}")
+                # Remove old best checkpoints when saving a new best.
+                if is_best:
+                    for d in os.listdir(save_dir):
+                        if d.startswith("best") and d != tag and os.path.isdir(os.path.join(save_dir, d)):
+                            old_best = os.path.join(save_dir, d)
+                            shutil.rmtree(old_best)
+                            self.print(f"Removed old best checkpoint {old_best}")
 
-            # Rotate old checkpoints to stay within max_num / max_mem limits.
-            # Best checkpoints are protected from eviction and excluded from max_num counting.
-            max_size_bytes = max_mem * 1024**3
-            while True:
-                all_subdirs = [
-                    (os.path.join(save_dir, d), os.path.getmtime(os.path.join(save_dir, d)))
-                    for d in os.listdir(save_dir)
-                    if os.path.isdir(os.path.join(save_dir, d))
-                ]
-                regular_subdirs = [
-                    (path, mtime) for path, mtime in all_subdirs if not os.path.basename(path).startswith("best")
-                ]
+                # Rotate old checkpoints to stay within max_num / max_mem limits.
+                # Best checkpoints are protected from eviction and excluded from max_num counting.
+                max_size_bytes = max_mem * 1024**3
+                while True:
+                    all_subdirs = [
+                        (os.path.join(save_dir, d), os.path.getmtime(os.path.join(save_dir, d)))
+                        for d in os.listdir(save_dir)
+                        if os.path.isdir(os.path.join(save_dir, d))
+                    ]
+                    regular_subdirs = [
+                        (path, mtime) for path, mtime in all_subdirs if not os.path.basename(path).startswith("best")
+                    ]
 
-                total_size = sum(
-                    os.path.getsize(os.path.join(dirpath, f))
-                    for subdir, _ in all_subdirs
-                    for dirpath, _, filenames in os.walk(subdir)
-                    for f in filenames
-                )
+                    total_size = sum(
+                        os.path.getsize(os.path.join(dirpath, f))
+                        for subdir, _ in all_subdirs
+                        for dirpath, _, filenames in os.walk(subdir)
+                        for f in filenames
+                    )
 
-                # +1 accounts for the checkpoint about to be saved; best ckpts don't count toward max_num
-                overflow_num = max(0, len(regular_subdirs) - max_num + 1) if not is_best else 0
-                overflow_mem = total_size > max_size_bytes
-                if overflow_num == 0 and not overflow_mem:
-                    break
+                    # +1 accounts for the checkpoint about to be saved; best ckpts don't count toward max_num
+                    overflow_num = max(0, len(regular_subdirs) - max_num + 1) if not is_best else 0
+                    overflow_mem = total_size > max_size_bytes
+                    if overflow_num == 0 and not overflow_mem:
+                        break
 
-                # Build eviction candidates from regular checkpoints only.
-                # Sort: no-metric first (least informative), then worst metric, then oldest.
-                candidates = sorted(
-                    [(path, self._read_ckpt_metric(path), mtime) for path, mtime in regular_subdirs],
-                    key=lambda item: (
-                        item[1] is not None,  # None-metric first (delete first)
-                        item[1] if item[1] is not None else float("-inf"),  # then worst metric
-                        item[2],  # then oldest
-                    ),
-                )
-                if not candidates:
-                    break
+                    # Build eviction candidates from regular checkpoints only.
+                    # Sort: no-metric first (least informative), then worst metric, then oldest.
+                    candidates = sorted(
+                        [(path, self._read_ckpt_metric(path), mtime) for path, mtime in regular_subdirs],
+                        key=lambda item: (
+                            item[1] is not None,  # None-metric first (delete first)
+                            item[1] if item[1] is not None else float("-inf"),  # then worst metric
+                            item[2],  # then oldest
+                        ),
+                    )
+                    if not candidates:
+                        break
 
-                delete_dir, delete_metric, _ = candidates[0]
-                reason = f"metric={delete_metric}" if delete_metric is not None else "no metric (oldest)"
-                if os.path.exists(delete_dir):
-                    shutil.rmtree(delete_dir)
-                    self.print(f"Deleted checkpoint {delete_dir} ({reason})")
+                    delete_dir, delete_metric, _ = candidates[0]
+                    reason = f"metric={delete_metric}" if delete_metric is not None else "no metric (oldest)"
+                    if os.path.exists(delete_dir):
+                        shutil.rmtree(delete_dir)
+                        self.print(f"Deleted checkpoint {delete_dir} ({reason})")
 
         torch_dist_barrier_and_cuda_sync()
         model.save_checkpoint(save_dir, tag=tag, client_state=client_state, save_latest=save_latest)
 
         # Write metric after successful save to avoid orphaned metric files on crash.
-        if self.is_rank_0() and tag is not None:
-            self._write_ckpt_metric(os.path.join(save_dir, tag), metric_value, metric_key=metric_key)
+        with self._sync_checkpoint_errors():
+            if self.is_rank_0() and tag is not None:
+                self._write_ckpt_metric(os.path.join(save_dir, tag), metric_value, metric_key=metric_key)
 
         gc.collect()
 
