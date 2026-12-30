@@ -180,6 +180,7 @@ def test_multiturn_truncation_reaches_reward_penalty(agent_modules, finish_reaso
     experience = generator._process_response_into_experience(response, max_len=64)
     assert experience.truncated.item() is expected_truncated
     assert experience.sequences.shape[1] <= 64
+    assert experience.response_length.item() == experience.action_mask.sum().item()  # feedback is not a response
     if with_logprobs:
         assert experience.rollout_log_probs.shape == experience.action_mask.shape
 
@@ -189,3 +190,52 @@ def test_multiturn_truncation_reaches_reward_penalty(agent_modules, finish_reaso
         expected_reward = penalty_coef if penalty_coef < 0 else expected_reward * penalty_coef
     assert count == int(expected_truncated)
     assert experience.rewards.item() == expected_reward
+
+
+@pytest.mark.parametrize("executor", ["single", "multi"])
+def test_sampler_top_k_reaches_the_experience_step_axis(agent_modules, executor):
+    agent, samples, _ = agent_modules
+    logprob = lambda value: SimpleNamespace(logprob=value)  # noqa: E731
+
+    class Environment(agent.AgentInstanceBase):
+        def __init__(self):
+            self.steps = 0
+
+        async def step(self, states):
+            self.steps += 1
+            assert states["action_text"] == "A"  # decoded by the executor, without the stop token
+            return {"rewards": torch.tensor(1.0), "environment_feedback": " ", "done": self.steps == 2}
+
+    class Engine:
+        async def generate(self, token_ids, params, **kwargs):
+            # vLLM leads each row with the sampled token. Token 66 is outside the top 3, so its row is 4 long.
+            # Its detokenizer is off, so it returns no text.
+            rows = [
+                {65: logprob(-0.1), 70: logprob(-1.0), 71: logprob(-2.0)},
+                {66: logprob(-3.0), 70: logprob(-0.5), 71: logprob(-1.5), 72: logprob(-2.5)},
+            ]
+            output = SimpleNamespace(token_ids=[65, 66], text="", finish_reason="stop", logprobs=rows)
+            return SimpleNamespace(outputs=[output])
+
+    class Tokenizer:
+        def __call__(self, text, **kwargs):
+            return {"input_ids": torch.tensor([[ord(char) for char in text]])}
+
+        def decode(self, token_ids, skip_special_tokens):
+            return "".join(map(chr, token_ids))
+
+    runner = agent.SingleTurnAgentExecutor() if executor == "single" else agent.MultiTurnAgentExecutor(Environment)
+    params = SimpleNamespace(max_tokens=None, logprobs=3, skip_special_tokens=False)
+    response = asyncio.run(runner.execute("prompt", "label", params, 64, Tokenizer(), Engine()))
+
+    generator = samples.SamplesGenerator.__new__(samples.SamplesGenerator)
+    experience = generator._process_response_into_experience(response, max_len=64)
+
+    steps = experience.action_mask[0].bool()
+    turns = 1 if executor == "single" else 2
+    assert experience.rollout_top_ids.shape == experience.rollout_top_log_probs.shape == (1, 3, len(steps))
+    assert experience.rollout_top_ids[0][:, steps].T.tolist() == [[65, 70, 71], [66, 70, 71]] * turns
+    assert not experience.rollout_top_ids[0][:, ~steps].any()  # zeros off the actions
+    # The sampled token leads every row with the log-prob the IS path reads.
+    assert torch.equal(experience.rollout_top_ids[0, 0][steps], experience.sequences[0, 1:][steps])
+    assert torch.equal(experience.rollout_top_log_probs[0, 0], experience.rollout_log_probs[0])
