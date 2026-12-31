@@ -75,6 +75,12 @@ class MultiTurnAgentExecutor(AgentExecutorBase):
         # Truncate initial observation if it's too long to leave room for generation
         min_generation_tokens = getattr(sampling_params, "max_tokens", None) or 1
         max_initial_length = max_length - min_generation_tokens
+        if max_initial_length <= 0:
+            raise ValueError(
+                f"max_initial_length ({max_initial_length}) must be positive "
+                f"(max_length={max_length}, max_tokens={min_generation_tokens}). "
+                f"Please increase --data.max_len or decrease --rollout.max_new_tokens."
+            )
         if len(current_obs_tokens) > max_initial_length:
             if pil_images:
                 raise ValueError(
@@ -250,6 +256,12 @@ class SingleTurnAgentExecutor(AgentExecutorBase):
 
         # Truncate prompt if it's too long to leave room for generation
         max_prompt_length = max_length - effective_params.max_tokens
+        if max_prompt_length <= 0:
+            raise ValueError(
+                f"max_prompt_length ({max_prompt_length}) must be positive "
+                f"(max_length={max_length}, max_tokens={effective_params.max_tokens}). "
+                f"Please increase --data.max_len or decrease --rollout.max_new_tokens."
+            )
         if len(prompt_token_ids) > max_prompt_length:
             if pil_images:
                 raise ValueError(
