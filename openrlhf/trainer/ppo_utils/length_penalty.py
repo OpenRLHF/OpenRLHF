@@ -67,7 +67,8 @@ def apply_stop_properly_penalty(
 
     Penalizes samples that were truncated (finish_reason == "length").
 
-    When stop_properly_penalty_coef >= 0: scale truncated rewards by this coefficient.
+    When stop_properly_penalty_coef >= 0: scale positive truncated rewards by this coefficient;
+        rewards <= 0 are left unchanged, since shrinking them toward zero would reduce the penalty.
     When stop_properly_penalty_coef < 0: set truncated rewards to this value directly
         (e.g., -0.5 gives truncated samples a fixed negative reward).
 
@@ -99,8 +100,9 @@ def apply_stop_properly_penalty(
                     # Fixed negative reward for truncated samples
                     experience.rewards[j] = stop_properly_penalty_coef
                 else:
-                    # Scale truncated sample rewards by the penalty coefficient
-                    experience.rewards[j] = experience.rewards[j] * stop_properly_penalty_coef
+                    # Scale down the reward, but never raise a negative one toward zero.
+                    reward = experience.rewards[j]
+                    experience.rewards[j] = min(reward, reward * stop_properly_penalty_coef)
                 total_truncated += 1
 
     return total_truncated
