@@ -90,3 +90,66 @@ def test_sequence_last_step_fields_ride_the_padding_machinery():
     assert items[1].rollout_top_ids.tolist() == [[0], [1], [2]]
 
     assert _experience_module.make_experience_batch(items).rollout_top_ids.shape == (2, 3, 3)
+
+
+def test_to_device_moves_vlm_mm_train_inputs_tensors():
+    """Experience.to_device() must move tensors inside per-sample dicts nested in mm_train_inputs."""
+    experience = Experience(
+        sequences=torch.ones((1, 4), dtype=torch.long),
+        attention_mask=torch.ones((1, 4), dtype=torch.long),
+        action_mask=torch.ones((1, 3), dtype=torch.bool),
+        mm_train_inputs=[
+            {"pixel_values": torch.ones(3, 4, 4), "image_grid_thw": torch.tensor([[1, 2, 2]])},
+            None,
+        ],
+        info={"kl": torch.zeros(1)},
+    )
+
+    target = torch.device("meta")
+    returned = experience.to_device(target)
+
+    assert returned is experience
+    assert experience.sequences.device == target
+    assert experience.info["kl"].device == target
+    assert experience.mm_train_inputs[0]["pixel_values"].device == target
+    assert experience.mm_train_inputs[0]["image_grid_thw"].device == target
+    assert experience.mm_train_inputs[1] is None
+
+
+def test_pin_memory_recurses_into_vlm_mm_train_inputs():
+    """Experience.pin_memory() must pin tensors inside per-sample dicts nested in mm_train_inputs."""
+    pinned = []
+
+    class _PinnedSpyTensor(torch.Tensor):
+        @staticmethod
+        def __new__(cls, data, label):
+            obj = torch.Tensor._make_subclass(cls, data)
+            obj._label = label
+            return obj
+
+        def pin_memory(self):
+            pinned.append(self._label)
+            return self
+
+    experience = Experience(
+        sequences=_PinnedSpyTensor(torch.ones((1, 4), dtype=torch.long), "sequences"),
+        attention_mask=_PinnedSpyTensor(torch.ones((1, 4), dtype=torch.long), "attention_mask"),
+        action_mask=_PinnedSpyTensor(torch.ones((1, 3), dtype=torch.bool), "action_mask"),
+        mm_train_inputs=[
+            {
+                "pixel_values": _PinnedSpyTensor(torch.ones(3, 4, 4), "pixel_values"),
+                "image_grid_thw": _PinnedSpyTensor(torch.tensor([[1, 2, 2]]), "image_grid_thw"),
+            },
+            None,
+        ],
+        info={"kl": _PinnedSpyTensor(torch.zeros(1), "kl")},
+    )
+
+    returned = experience.pin_memory()
+
+    assert returned is experience
+    assert "sequences" in pinned
+    assert "kl" in pinned
+    assert "pixel_values" in pinned
+    assert "image_grid_thw" in pinned
+    assert experience.mm_train_inputs[1] is None
