@@ -94,13 +94,12 @@ def process_prompt_with_images(
         token_ids = processor(text=prompt, add_special_tokens=False, return_tensors="pt")["input_ids"][0].tolist()
         return token_ids, None, []
 
-    # Warn on partial load failures — the prompt may expect more images
-    # than were actually loaded, which can misalign placeholder tokens.
+    # Keep image references aligned with their prompt placeholders.
     expected = len(non_none_refs)
     if len(pil_images) < expected:
-        logger.warning(
-            f"Only {len(pil_images)}/{expected} images loaded successfully. "
-            "Image placeholder tokens in the prompt may not match pixel_values."
+        raise ValueError(
+            f"Only {len(pil_images)}/{expected} images loaded for the VLM prompt. "
+            "Each image placeholder needs its corresponding image."
         )
 
     proc_out = processor(text=[prompt], images=pil_images, add_special_tokens=False, return_tensors="pt")
