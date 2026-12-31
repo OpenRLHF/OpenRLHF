@@ -297,16 +297,19 @@ class SamplesGenerator:
         info = {
             "response_clip_ratio": torch.tensor([is_clipped]),
         }
+        # serve_rm sends singleton JSON arrays. Episode fields must concatenate to (B,), like scalar rewards.
         if reward_val is not None:
-            info["reward"] = torch.tensor([reward_val])
+            info["reward"] = torch.tensor([reward_val]).reshape(1)
         if score_val is not None:
-            info["score"] = torch.tensor([score_val])
+            info["score"] = torch.tensor([score_val]).reshape(1)
 
         # Convert extra logs to tensors for downstream consumers.
         extra_logs = response.get("extra_logs", {})
         for key, value in extra_logs.items():
             if isinstance(value, torch.Tensor):
                 value = value.flatten()[0].item()
+            elif isinstance(value, list) and len(value) == 1:
+                value = value[0]
             info[key] = torch.tensor([value])
 
         return Experience(
@@ -320,8 +323,8 @@ class SamplesGenerator:
             labels=[response["label"]],
             images=[response.get("images")],
             mm_train_inputs=[response.get("mm_train_inputs")],
-            rewards=torch.tensor([reward_val]) if reward_val is not None else None,
-            scores=torch.tensor([score_val]) if score_val is not None else None,
+            rewards=torch.tensor([reward_val]).reshape(1) if reward_val is not None else None,
+            scores=torch.tensor([score_val]).reshape(1) if score_val is not None else None,
             response_length=torch.tensor([response_length]),
             truncated=torch.tensor([is_truncated]),
             total_length=torch.tensor([total_length]),
