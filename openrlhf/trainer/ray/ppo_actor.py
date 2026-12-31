@@ -227,9 +227,12 @@ class ActorPPOTrainer(ABC):
                         last_metrics[k] = value
                         continue
                     scale = n_tokens if weight == "token" else n_samples
-                    reduced_status[k] = (
-                        value.float().mean().item() * scale if isinstance(value, torch.Tensor) else value * scale
-                    )
+                    if scale == 0:
+                        reduced_status[k] = 0.0
+                    else:
+                        reduced_status[k] = (
+                            value.float().mean().item() * scale if isinstance(value, torch.Tensor) else value * scale
+                        )
 
                 reduced_status = self.strategy.all_reduce(reduced_status)
 
@@ -238,7 +241,7 @@ class ActorPPOTrainer(ABC):
                 merged_status = {}
                 for k, value in reduced_status.items():
                     denom = n_tokens if weights[k] == "token" else n_samples
-                    merged_status[k] = value / denom
+                    merged_status[k] = value / denom if denom > 0 else 0.0
 
                 merged_status.update(last_metrics)
                 merged_status["_num_samples"] = n_samples
@@ -273,9 +276,17 @@ class ActorPPOTrainer(ABC):
                     vals = [s[k] for s in status_list if k in s]
                     status_mean[k] = vals[-1] if vals else 0.0
                 elif status_list[0].get("_weights", {}).get(k) == "token":
-                    status_mean[k] = sum(s.get(k, 0) * s["_num_action_tokens"] for s in status_list) / total_tokens
+                    status_mean[k] = (
+                        sum(s.get(k, 0) * s["_num_action_tokens"] for s in status_list) / total_tokens
+                        if total_tokens > 0
+                        else 0.0
+                    )
                 else:
-                    status_mean[k] = sum(s.get(k, 0) * s["_num_samples"] for s in status_list) / total_samples
+                    status_mean[k] = (
+                        sum(s.get(k, 0) * s["_num_samples"] for s in status_list) / total_samples
+                        if total_samples > 0
+                        else 0.0
+                    )
         return status_mean
 
     def training_step(
@@ -305,6 +316,13 @@ class ActorPPOTrainer(ABC):
                 step=step,
                 dynamic_batch=self.args.train.dynamic_batch_enable,
             )
+        batch_num_tokens = loss_batch_info["batch_num_tokens"]
+        global_batch_size = loss_batch_info["global_batch_size"]
+        safe_loss_batch_info = {
+            "dp_size": loss_batch_info["dp_size"],
+            "batch_num_tokens": batch_num_tokens if batch_num_tokens > 0 else 1.0,
+            "global_batch_size": global_batch_size if global_batch_size > 0 else 1.0,
+        }
 
         # VLM: merge pre-processed multimodal inputs for training forward
         mm_inputs = {}
@@ -344,7 +362,7 @@ class ActorPPOTrainer(ABC):
             rollout_log_probs=experience.rollout_log_probs,
             top_log_probs=getattr(output, "action_top_log_probs", None),
             rollout_top_log_probs=rollout_top_log_probs,
-            **loss_batch_info,
+            **safe_loss_batch_info,
         )
         # Each loss is this micro-batch's share of the optimizer step's mean. ppo_train weights logged
         # losses by tokens, so undo that weight to make the shares add up to the mean.
@@ -378,7 +396,7 @@ class ActorPPOTrainer(ABC):
             else:
                 kl = torch.zeros_like(action_log_probs)
                 logprobs_diff = torch.zeros_like(action_log_probs)
-            kl_loss = aggregate_loss(kl, experience.action_mask, **loss_batch_info)
+            kl_loss = aggregate_loss(kl, experience.action_mask, **safe_loss_batch_info)
             logprobs_diff = masked_mean(logprobs_diff, experience.action_mask)
             experience.info["kl"] = kl_loss.detach() * log_scale
             experience.info["logprobs_diff"] = logprobs_diff.detach()
@@ -397,7 +415,7 @@ class ActorPPOTrainer(ABC):
             entropy_loss = aggregate_loss(
                 output.entropy[:, -experience.action_mask.shape[1] :],
                 experience.action_mask,
-                **loss_batch_info,
+                **safe_loss_batch_info,
             )
             if self.args.actor.entropy_coef != 0:
                 loss -= entropy_loss * self.args.actor.entropy_coef
