@@ -374,21 +374,20 @@ class SingleTurnAgentExecutor(AgentExecutorBase):
             }
 
             async def _post_request(url, data, try_max_times=5):
-                for _ in range(try_max_times):
-                    try:
-                        async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    for attempt in range(1, try_max_times + 1):
+                        try:
                             async with session.post(url, json=data) as response:
                                 response.raise_for_status()
                                 return await response.json()
-                    except aiohttp.ClientError as e:
-                        logger.info(f"Request error, please check: {e}")
-                    except Exception as e:  # pragma: no cover - defensive
-                        logger.info(f"Unexpected error, please check: {e}")
-                    await asyncio.sleep(1)
-
-                raise RuntimeError(
-                    f"Request error for {try_max_times} times, returning None. Please check the API server."
-                )
+                        except Exception as e:
+                            status = getattr(e, "status", 0)
+                            # Do not resend an invalid payload or wait after the last attempt.
+                            permanent = 400 <= status < 500 and status not in (408, 425, 429)
+                            if permanent or attempt == try_max_times:
+                                raise RuntimeError(f"Reward request failed after {attempt} attempt(s): {e}") from e
+                            logger.info(f"Retrying reward request after error: {e}")
+                            await asyncio.sleep(1)
 
             tasks.append(asyncio.create_task(_post_request(rm, payload)))
         return await asyncio.gather(*tasks)
