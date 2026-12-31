@@ -115,7 +115,7 @@ def get_tensor_in_current_ring_attn_rank(tensors: list[torch.Tensor] | torch.Ten
     return output_tensors, ring_attn_pad_len
 
 
-def unpad_and_slice_tensor(sequences, attention_mask, ring_attn_group, config):
+def unpad_and_slice_tensor(sequences, attention_mask, ring_attn_group):
     """
     Unpad and slice tensor for distributed training with ring attention.
 
@@ -137,37 +137,12 @@ def unpad_and_slice_tensor(sequences, attention_mask, ring_attn_group, config):
         sequences: Input sequences tensor of shape (batch, seqlen)
         attention_mask: Attention mask tensor for the sequences
         ring_attn_group: Ring attention group for distributed processing
-        config: Backbone config, including the text config for multimodal models.
 
     Returns:
-        Packed tokens, positions, targets, ring padding, restore indices and extra backbone kwargs.
+        tuple: Processed sequences and related tensors for ring attention
     """
     rolled_sequences = torch.roll(sequences, shifts=-1, dims=1)
-    sequences, indices, cu_seqlens, max_len, _ = _unpad_input(sequences.unsqueeze(-1), attention_mask)
-
-    # Qwen GatedDeltaNet ignores position_ids. Its short convolution uses row
-    # indices, while the recurrent kernel uses cumulative lengths (#1421).
-    kwargs = {}
-    text_config = getattr(config, "text_config", config)
-    if (
-        getattr(text_config, "model_type", None) in ("qwen3_5_text", "qwen3_5_moe_text", "qwen3_next")
-        and "linear_attention" in text_config.layer_types
-    ):
-        if ring_attn_group is not None and dist.get_world_size(ring_attn_group) > 1:
-            raise ValueError(
-                "Qwen GatedDeltaNet cannot transfer convolution and recurrent state across ring ranks. "
-                "Set --ds.ring_attn_size 1."
-            )
-        if attention_mask.size(0) > 1:
-            kwargs = {
-                "seq_idx": (indices // attention_mask.size(1)).to(torch.int32).unsqueeze(0),
-                "cu_seq_lens_q": cu_seqlens,
-                "cu_seq_lens_k": cu_seqlens,
-                "max_length_q": max_len,
-                "max_length_k": max_len,
-                "use_cache": False,
-            }
-
+    sequences, indices, cu_seqlens, _, _ = _unpad_input(sequences.unsqueeze(-1), attention_mask)
     sequences = sequences.transpose(0, 1)  # (1, total_seqs)
     rolled_sequences = _index_first_axis(rolled_sequences.unsqueeze(-1), indices).transpose(0, 1)  # (1, total_seqs)
     position_ids = torch.clip(torch.cumsum(attention_mask, dim=-1) - 1, min=0, max=None)
@@ -179,7 +154,33 @@ def unpad_and_slice_tensor(sequences, attention_mask, ring_attn_group, config):
         )
         cu_seqlens[-1] += ring_attn_pad_len
         update_ring_attn_params(cu_seqlens)
-    return sequences, position_ids, rolled_sequences, ring_attn_pad_len, indices, kwargs
+    return sequences, position_ids, rolled_sequences, ring_attn_pad_len, indices
+
+
+def packed_sequence_kwargs(config, attention_mask, ring_attn_group):
+    """
+    Extra model inputs that mark where each sample of a packed row ends, in the form of
+    transformers' DataCollatorWithFlattening.
+
+    Attention reads the boundaries from position_ids. Linear-attention layers (Qwen3.5 GatedDeltaNet)
+    read only these inputs: without them the state of one sample runs into the next. Other models
+    need nothing extra.
+    """
+    text_config = getattr(config, "text_config", config)
+    if "linear_attention" not in (getattr(text_config, "layer_types", None) or ()):
+        return {}
+    assert ring_attn_group is None, "RingAttention does not support linear-attention layers such as Qwen3.5."
+    seq_lens = attention_mask.sum(dim=-1, dtype=torch.int32)
+    cu_seq_lens = torch.nn.functional.pad(seq_lens.cumsum(0, dtype=torch.int32), (1, 0))
+    seq_idx = torch.arange(len(seq_lens), dtype=torch.int32, device=seq_lens.device).repeat_interleave(seq_lens)
+    max_length = seq_lens.max().item()
+    return {
+        "seq_idx": seq_idx.unsqueeze(0),
+        "cu_seq_lens_q": cu_seq_lens,
+        "cu_seq_lens_k": cu_seq_lens,
+        "max_length_q": max_length,
+        "max_length_k": max_length,
+    }
 
 
 def gather_and_pad_tensor(tensor, ring_attn_group, ring_attn_pad_len, indices, batch, seqlen):
@@ -214,5 +215,5 @@ def gather_and_pad_tensor(tensor, ring_attn_group, ring_attn_pad_len, indices, b
         tensor = all_gather(tensor.transpose(0, 1), ring_attn_group).transpose(0, 1)  # (1, total_seqs)
         if ring_attn_pad_len > 0:
             tensor = tensor[:, :-ring_attn_pad_len]
-    tensor = _pad_input(tensor.transpose(0, 1), indices, batch, seqlen).squeeze(-1)  # (batch, seqlen)
+    tensor = _pad_input(tensor.transpose(0, 1), indices, batch, seqlen).squeeze(2)  # (batch, seqlen, ...)
     return tensor

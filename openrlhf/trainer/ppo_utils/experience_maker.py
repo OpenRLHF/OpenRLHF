@@ -425,6 +425,8 @@ class RemoteExperienceMaker:
         if action_mask is not None:
             action_mask = action_mask.bool()
             rewards = action_mask * rewards
+        if gamma == 1.0:  # the suffix sum of the masked rewards, without a Python step per token
+            return rewards.float().flip(1).cumsum(1).flip(1).to(rewards.dtype)
         for t in reversed(range(response_length)):
             next_return = rewards[:, t] + gamma * cumulative_return
             if action_mask is None:

@@ -10,7 +10,7 @@ from transformers.integrations.deepspeed import HfDeepSpeedConfig
 
 from openrlhf.utils.logging_utils import init_logger
 
-from .ring_attn_utils import gather_and_pad_tensor, unpad_and_slice_tensor
+from .ring_attn_utils import gather_and_pad_tensor, packed_sequence_kwargs, unpad_and_slice_tensor
 from .utils import set_z3_leaf_modules
 
 logger = init_logger(__name__)
@@ -215,8 +215,9 @@ def _get_reward_model(base_pretrained_model, base_llm_model, value_head_prefix="
             forward_attention_mask = attention_mask
             packed_kwargs = {}
             if self.packing_samples:
-                input_ids, position_ids, _, ring_attn_pad_len, indices, packed_kwargs = unpad_and_slice_tensor(
-                    input_ids, attention_mask, ring_attn_group, self.config
+                packed_kwargs = packed_sequence_kwargs(self.config, attention_mask, ring_attn_group)
+                input_ids, position_ids, _, ring_attn_pad_len, indices = unpad_and_slice_tensor(
+                    input_ids, attention_mask, ring_attn_group
                 )
                 forward_attention_mask = None
             else:
@@ -283,8 +284,9 @@ def _get_critic_model(base_pretrained_model, base_llm_model, value_head_prefix="
             forward_attention_mask = attention_mask
             packed_kwargs = {}
             if self.packing_samples:
-                input_ids, position_ids, _, ring_attn_pad_len, indices, packed_kwargs = unpad_and_slice_tensor(
-                    input_ids, attention_mask, ring_attn_group, self.config
+                packed_kwargs = packed_sequence_kwargs(self.config, attention_mask, ring_attn_group)
+                input_ids, position_ids, _, ring_attn_pad_len, indices = unpad_and_slice_tensor(
+                    input_ids, attention_mask, ring_attn_group
                 )
                 forward_attention_mask = None
             else:
