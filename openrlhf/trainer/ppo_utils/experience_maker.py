@@ -342,6 +342,8 @@ class RemoteExperienceMaker:
             all_advantages = torch.cat([exp.advantages.flatten() for exp in experiences], dim=0).float()
             all_action_masks = torch.cat([exp.action_mask.flatten() for exp in experiences], dim=0)
             num_actions = all_action_masks.sum()
+            if num_actions == 0:
+                raise ValueError("Cannot normalize advantages for a rollout batch with no action tokens.")
 
             mean = (all_advantages * all_action_masks).sum() / num_actions
             if not args.algo.advantage.no_std_norm:
