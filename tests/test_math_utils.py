@@ -110,3 +110,19 @@ def test_eval_filter_keeps_small_powers_and_factorials(given, ground_truth):
 )
 def test_grade_answer_accepts_decimal_and_fraction_answers(given, ground_truth):
     assert math_utils.grade_answer(given, ground_truth) is True
+
+
+@pytest.mark.parametrize(
+    "decimal,fraction,truncated",
+    [
+        (r"0.\overline{3}", r"\frac{1}{3}", "0.3"),
+        (r"0.\overline{09}", "1/11", "0.09"),
+        (r"-1.2\overline{3}", "-37/30", "-1.23"),
+        (r"0.\overline{9}", "1", "0.9"),
+    ],
+)
+def test_grade_repeating_decimal(decimal, fraction, truncated):
+    assert not math_utils.grade_answer(decimal, truncated)
+    assert not math_utils.grade_answer(truncated, decimal)
+    assert math_utils.grade_answer(decimal, fraction)
+    assert math_utils.grade_answer(fraction, decimal)

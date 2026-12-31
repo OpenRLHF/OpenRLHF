@@ -9,6 +9,7 @@ import re
 import signal
 import threading
 from decimal import Decimal
+from fractions import Fraction
 from math import isfinite
 
 import sympy
@@ -196,6 +197,15 @@ def _normalize(expr: str | None) -> str | None:
     expr = expr.replace("million", "*10^6")
     expr = expr.replace("billion", "*10^9")
     expr = expr.replace("trillion", "*10^12")
+
+    # LatexNodes2Text drops the overline, turning a repeating decimal into its truncation.
+    match = re.fullmatch(r"([+-]?)([0-9]+)\.([0-9]*)\\overline\{([0-9]+)\}", expr.strip())
+    if match and len(expr) < 1000:
+        sign, whole, prefix, period = match.groups()
+        numerator = int(whole + prefix + period) - int(whole + prefix)
+        denominator = 10 ** len(prefix) * (10 ** len(period) - 1)
+        return str(Fraction(-numerator if sign == "-" else numerator, denominator))
+
     for unit in [
         "degree",
         "cm",
