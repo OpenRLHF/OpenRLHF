@@ -108,10 +108,11 @@ def _strip_string(string: str) -> str:
         return string
     if string[0] == ".":
         string = "0" + string
-    # Drop a short leading assignment such as "k = ", but keep a comparison such as "x<=3".
+    # Only drop a short variable name. Expressions like "2n=10" and comparisons like "n<=10" need both sides.
     parts = string.split("=")
-    if len(parts) == 2 and len(parts[0]) <= 2 and not parts[0].rstrip().endswith(("<", ">", "!", "/")):
-        string = parts[1]
+    lhs = parts[0].strip()
+    if len(parts) == 2 and len(lhs) <= 2 and lhs.isalpha():
+        string = parts[1].strip()
     string = _fix_sqrt(string)
     string = string.replace(" ", "")
     string = _fix_fracs(string)
