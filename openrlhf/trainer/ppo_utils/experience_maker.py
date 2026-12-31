@@ -146,7 +146,8 @@ class RemoteExperienceMaker:
         # ── Dispatch all model forward calls ──
 
         # Reward model
-        use_reward_model = samples_list[0].rewards is None
+        opd = self.advantage_estimator == "opd"
+        use_reward_model = samples_list[0].rewards is None and (not opd or args.algo.opd_reward_coef > 0)
         if use_reward_model:
             if self.reward_model_group is None:
                 raise ValueError("reward_model_group is required when rewards are not precomputed")
@@ -212,6 +213,8 @@ class RemoteExperienceMaker:
         for i, (samples, action_log_probs, base_action_log_probs, value) in enumerate(
             zip(samples_list, action_log_probs_list, base_action_log_probs_list, value_list)
         ):
+            if opd and base_action_log_probs is None:
+                raise ValueError("OPD requires teacher log probabilities (base_action_log_probs)")
             if (self.initial_model_group is not None) and (not args.algo.kl.use_loss):
                 kl = compute_approx_kl(
                     action_log_probs,
@@ -225,7 +228,7 @@ class RemoteExperienceMaker:
             kl_mean = masked_mean(kl, samples.action_mask, dim=-1)
             logprobs_diff_mean = masked_mean(logprobs_diff, samples.action_mask, dim=-1)
 
-            if not args.algo.kl.use_loss:
+            if not args.algo.kl.use_loss and not opd:
                 base_action_log_probs = None
 
             # Update experience with new information
@@ -248,6 +251,27 @@ class RemoteExperienceMaker:
     def compute_advantages_and_returns(self, experiences: List[Experience]) -> List[Experience]:
         """Compute shaped rewards, advantages, and returns for a batch of experiences."""
         args = self.strategy.args
+
+        if self.advantage_estimator == "opd":
+            for exp in experiences:
+                if exp.base_action_log_probs is None:
+                    raise ValueError("OPD requires teacher log probabilities (base_action_log_probs)")
+                # The sampled reverse-KL signal is local to each action, without a suffix sum or whitening.
+                log_ratio = exp.base_action_log_probs.float() - exp.action_log_probs.float()
+                advantage = args.algo.opd_teacher_coef * log_ratio
+                if args.algo.opd_reward_coef:
+                    if exp.rewards is None:
+                        raise ValueError("Hybrid OPD requires outcome rewards")
+                    advantage += args.algo.opd_reward_coef * exp.rewards.float().view(-1, 1)
+                exp.advantages = advantage.masked_fill(~exp.action_mask.bool(), 0)
+                exp.returns = exp.advantages
+                # Rollout metrics expect one reward per response even without an outcome scorer.
+                if not args.algo.opd_reward_coef:
+                    exp.rewards = exp.advantages.sum(-1) / exp.action_mask.sum(-1).clamp_min(1)
+                exp.info["reward"] = exp.rewards
+                exp.info["return"] = exp.returns.sum(-1)
+                exp.base_action_log_probs = exp.kl = None
+            return experiences
 
         # Use at least FP32 for reward penalties and group statistics.
         for experience in experiences:
