@@ -552,7 +552,8 @@ def reward_func(queries, prompts, labels):
         包含以下内容的字典：
             - rewards: 用于优势计算的张量
             - scores: 用于动态过滤的张量（0-1 范围）
-            - extra_logs: 用于 wandb 日志的字典
+            - extra_logs: 写入 wandb 的额外指标字典。即使未返回 rewards 或 scores，采样时也会忽略
+              名为 reward、score 或 response_clip_ratio 的条目。
     """
     batch_size = len(queries)
     

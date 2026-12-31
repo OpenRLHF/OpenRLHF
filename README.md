@@ -556,7 +556,8 @@ def reward_func(queries, prompts, labels):
         dict with:
             - rewards: Tensor for advantage calculation
             - scores: Tensor for dynamic filtering (0-1 range)
-            - extra_logs: Dict for wandb logging
+            - extra_logs: Dict of additional metrics for wandb. The rollout ignores reward, score, and
+              response_clip_ratio in this dict even when the function omits rewards or scores.
     """
     batch_size = len(queries)
     
