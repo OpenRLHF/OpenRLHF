@@ -56,12 +56,15 @@ def _flags_in(text):
 
 
 def _documented_commands(text):
-    """Yield (module, flags) for every documented `openrlhf.cli.<module>` command.
+    """Yield (module, flags) for documented commands and custom reward examples.
 
-    Only the flags that follow the module marker belong to the CLI; everything
-    before it (e.g. `deepspeed --module`, `ray job submit --address`) is a
-    launcher option.
+    In shell commands, flags before the module marker belong to the launcher
+    (e.g. `deepspeed --module`, `ray job submit --address`).
     """
+    for block in re.findall(r"```python\n(.*?)```", text, re.DOTALL):
+        if "def reward_func(" in block:
+            yield "train_ppo_ray", {flag.rstrip(".") for flag in _flags_in(block)}
+
     for block in BASH_BLOCK.findall(text):
         lines = block.splitlines()
         for index, line in enumerate(lines):

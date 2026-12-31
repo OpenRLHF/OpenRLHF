@@ -709,7 +709,7 @@ if __name__ == "__main__":
     if args.algo.advantage.estimator in ["rloo", "reinforce_baseline", "group_norm", "dr_grpo"]:
         assert (
             args.rollout.n_samples_per_prompt > 1
-        ), f"{args.algo.advantage.estimator} requires n_samples_per_prompt > 1"
+        ), f"{args.algo.advantage.estimator} requires --rollout.n_samples_per_prompt > 1"
 
     if args.reward.remote_url:
         args.reward.remote_url = args.reward.remote_url.split(",")
@@ -813,10 +813,10 @@ if __name__ == "__main__":
         ), "--algo.dynamic_filtering_range needs min < max"
         assert (
             args.reward.remote_url or args.train.agent_func_path
-        ), "remote_rm_url or agent_func_path must be specified when using dynamic filtering"
+        ), "--algo.dynamic_filtering_enable requires --reward.remote_url or --train.agent_func_path."
         assert (
             args.rollout.n_samples_per_prompt > 1
-        ), "n_samples_per_prompt must be greater than 1 when using dynamic filtering"
+        ), "--algo.dynamic_filtering_enable requires --rollout.n_samples_per_prompt > 1."
 
     assert (
         args.rollout.n_samples_per_prompt * args.rollout.batch_size // args.rollout.micro_batch_size
