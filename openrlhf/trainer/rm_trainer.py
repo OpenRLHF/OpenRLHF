@@ -106,7 +106,7 @@ class RewardModelTrainer(ABC):
     def fit(self, args, consumed_samples=0, num_update_steps_per_epoch=None):
         # Infer num_update_steps_per_epoch from dataloader if not provided
         if num_update_steps_per_epoch is None:
-            num_update_steps_per_epoch = len(self.train_dataloader)
+            num_update_steps_per_epoch = len(self.train_dataloader) // self.strategy.accumulated_gradient
         if num_update_steps_per_epoch <= 0:
             raise ValueError(
                 f"num_update_steps_per_epoch must be positive, got {num_update_steps_per_epoch}. "
