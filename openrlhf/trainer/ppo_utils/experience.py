@@ -13,15 +13,19 @@ def tensor_field(role: str, **kwargs):
     return field(metadata=metadata, **kwargs)
 
 
-def to(tensor: Union[torch.Tensor, list[torch.Tensor]], device):
+def to(tensor: Union[torch.Tensor, list, dict], device):
     if isinstance(tensor, list):
         return [to(t, device) for t in tensor]
+    if isinstance(tensor, dict):
+        return {k: to(v, device) for k, v in tensor.items()}
     return tensor.to(device) if isinstance(tensor, torch.Tensor) else tensor
 
 
-def pin_memory(tensor: Union[torch.Tensor, list[torch.Tensor]]):
+def pin_memory(tensor: Union[torch.Tensor, list, dict]):
     if isinstance(tensor, list):
         return [pin_memory(t) for t in tensor]
+    if isinstance(tensor, dict):
+        return {k: pin_memory(v) for k, v in tensor.items()}
     return tensor.pin_memory() if isinstance(tensor, torch.Tensor) else tensor
 
 
@@ -86,20 +90,14 @@ class Experience:
     def to_device(self, device: torch.device):
         """Move all tensor fields to the specified device."""
         for field, value in self.__dict__.items():
-            if isinstance(value, dict):
-                setattr(self, field, {key: to(val, device) for key, val in value.items()})
-            else:
-                setattr(self, field, to(value, device))
+            setattr(self, field, to(value, device))
 
         return self
 
     def pin_memory(self):
         """Pin memory for all tensor fields."""
         for field, value in self.__dict__.items():
-            if isinstance(value, dict):
-                setattr(self, field, {key: pin_memory(val) for key, val in value.items()})
-            else:
-                setattr(self, field, pin_memory(value))
+            setattr(self, field, pin_memory(value))
 
         return self
 
