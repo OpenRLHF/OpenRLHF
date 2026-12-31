@@ -157,3 +157,64 @@ def test_group_norm_uniform_group_next_to_mixed_group():
     expected = (group - group.mean()) / (group.std() + 1e-9)
     assert torch.allclose(advantages[1, :, 0], expected, atol=1e-6)
     assert advantages[1, :, 0].abs().max() > 1.0  # the mixed group keeps its signal
+
+
+@pytest.mark.parametrize("gamma", [1.0, 0.9])
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_get_cumulative_returns_ignores_non_finite_masked_positions(gamma, bad_value, dtype):
+    """Non-finite rewards at masked observation/padding positions must not poison valid action returns."""
+    rewards = torch.tensor([[1.0, bad_value, 2.0, bad_value]], dtype=dtype)
+    action_mask = torch.tensor([[1, 0, 1, 0]], dtype=torch.bool)
+    original_rewards = rewards.clone()
+
+    returns = RemoteExperienceMaker.get_cumulative_returns(None, rewards, action_mask, gamma)
+
+    expected = torch.tensor([[1.0 + gamma * 2.0, 2.0, 2.0, 0.0]], dtype=dtype)
+    assert returns.dtype == dtype
+    assert torch.isfinite(returns).all()
+    torch.testing.assert_close(returns, expected)
+    # Out-of-place masking preserves caller tensor.
+    assert torch.equal(torch.isnan(rewards), torch.isnan(original_rewards))
+
+
+def test_get_cumulative_returns_preserves_non_finite_on_active_action_token():
+    """Active action positions (action_mask=True) must remain untouched by masking."""
+    rewards = torch.tensor([[1.0, float("nan")]], dtype=torch.float32)
+    action_mask = torch.tensor([[1, 1]], dtype=torch.bool)
+
+    returns = RemoteExperienceMaker.get_cumulative_returns(None, rewards, action_mask, gamma=1.0)
+
+    assert torch.isnan(returns[0, 0])
+    assert torch.isnan(returns[0, 1])
+
+
+def test_compute_advantages_and_returns_isolates_masked_non_finite_kl():
+    """Masked non-finite KL (e.g. from 0 * inf in log_probs) must not NaN-poison group_norm advantages."""
+    action_mask = torch.tensor([[1, 1, 0, 1, 0], [1, 1, 0, 1, 0]], dtype=torch.bool)
+    kl_nan = torch.zeros((2, 5), dtype=torch.float32)
+    kl_nan[:, 4] = float("nan")
+    kl_zero = torch.zeros((2, 5), dtype=torch.float32)
+
+    def _run(kl):
+        experience = Experience(
+            sequences=torch.zeros((2, 6), dtype=torch.long),
+            attention_mask=torch.ones((2, 6), dtype=torch.long),
+            action_mask=action_mask.clone(),
+            kl=kl.clone(),
+            rewards=torch.tensor([1.0, 0.0], dtype=torch.float32),
+            index=[0, 1],
+        )
+        maker = object.__new__(RemoteExperienceMaker)
+        maker.strategy = SimpleNamespace(args=_make_args(2))
+        maker.kl_ctl = SimpleNamespace(value=0.1)
+        maker.advantage_estimator = "group_norm"
+        return maker.compute_advantages_and_returns([experience])[0]
+
+    result = _run(kl_nan)
+    reference = _run(kl_zero)
+
+    assert torch.isfinite(result.returns).all()
+    assert torch.isfinite(result.advantages).all()
+    torch.testing.assert_close(result.returns, reference.returns, rtol=0, atol=0)
+    torch.testing.assert_close(result.advantages, reference.advantages, rtol=0, atol=0)
