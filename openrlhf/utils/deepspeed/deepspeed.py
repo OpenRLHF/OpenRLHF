@@ -681,14 +681,20 @@ class DeepspeedStrategy(ABC):
             return None
 
         metric_value = payload.get("metric_value")
-        if metric_value is None:
+        if metric_value is None or isinstance(metric_value, bool):
             return None
 
         try:
-            return float(metric_value)
+            value = float(metric_value)
         except (TypeError, ValueError):
             self.print(f"Warning: invalid checkpoint metric in {metric_path}: {metric_value}")
             return None
+
+        if not math.isfinite(value):
+            self.print(f"Warning: non-finite checkpoint metric in {metric_path}: {metric_value}")
+            return None
+
+        return value
 
     def save_ckpt(
         self,
