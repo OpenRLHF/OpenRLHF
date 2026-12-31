@@ -236,6 +236,8 @@ class Actor(nn.Module):
         ``[B, S-1, k]``) the output also carries their log-probs, ``action_top_log_probs`` ``[B, A, k]``."""
         batch, seqlen = sequences.size()
         if self.packing_samples:
+            if attention_mask is None:
+                attention_mask = torch.ones_like(sequences)
             mm_inputs.update(packed_sequence_kwargs(self.config, attention_mask, ring_attn_group))
             sequences, position_ids, rolled_sequences, ring_attn_pad_len, indices = unpad_and_slice_tensor(
                 sequences, attention_mask, ring_attn_group
@@ -262,8 +264,11 @@ class Actor(nn.Module):
                     key = "mm_token_type_ids" if "image_grid_thw" in mm_inputs else "token_type_ids"
                     mm_inputs[key] = token_type_ids
             else:
-                position_ids = attention_mask.long().cumsum(-1) - 1
-                position_ids.masked_fill_(attention_mask == 0, 1)
+                if attention_mask is not None:
+                    position_ids = attention_mask.long().cumsum(-1) - 1
+                    position_ids.masked_fill_(attention_mask == 0, 1)
+                else:
+                    position_ids = None
 
         output = self.model(sequences, attention_mask=foward_attention_mask, position_ids=position_ids, **mm_inputs)
         # https://github.com/OpenRLHF/OpenRLHF/pull/634
@@ -281,13 +286,16 @@ class Actor(nn.Module):
             setattr(output, "entropy", entropy[:, :-1])
 
         return_action_log_probs = action_mask is not None
-        if not return_action_log_probs and not return_logprobs:
+        if not return_action_log_probs and not return_logprobs and top_ids is None:
             assert return_output
             if allgather_logits and self.packing_samples:
                 output["logits"] = gather_and_pad_tensor(
                     output["logits"], ring_attn_group, ring_attn_pad_len, indices, batch, seqlen
                 )
             return output
+
+        if top_ids is not None:
+            assert return_output
 
         log_probs = log_probs_from_logits(output["logits"], rolled_sequences)
 
@@ -304,7 +312,17 @@ class Actor(nn.Module):
                 top_log_probs = gather_and_pad_tensor(
                     top_log_probs, ring_attn_group, ring_attn_pad_len, indices, batch, seqlen
                 )
-            setattr(output, "action_top_log_probs", top_log_probs[:, :-1][:, -action_mask.shape[1] :])
+            top_log_probs = top_log_probs[:, :-1]
+            if action_mask is not None:
+                top_log_probs = top_log_probs[:, -action_mask.shape[1] :]
+            setattr(output, "action_top_log_probs", top_log_probs)
+
+        if not return_action_log_probs and not return_logprobs:
+            if allgather_logits and self.packing_samples:
+                output["logits"] = gather_and_pad_tensor(
+                    output["logits"], ring_attn_group, ring_attn_pad_len, indices, batch, seqlen
+                )
+            return output
 
         if self.packing_samples:
             log_probs = gather_and_pad_tensor(log_probs, ring_attn_group, ring_attn_pad_len, indices, batch, seqlen)
