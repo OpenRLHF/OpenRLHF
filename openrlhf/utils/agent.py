@@ -140,7 +140,8 @@ class MultiTurnAgentExecutor(AgentExecutorBase):
             step_result = await agent_instance.step(states)
 
             total_reward += step_result["rewards"].item()
-            final_scores = step_result.get("scores", total_reward)
+            step_score = step_result.get("scores")
+            final_scores = total_reward if step_score is None else step_score
             environment_feedback_text = step_result["environment_feedback"]
             environment_images = step_result.get("environment_images")
             done = step_result["done"]
