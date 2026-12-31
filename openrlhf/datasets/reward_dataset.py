@@ -1,3 +1,4 @@
+from os.path import commonprefix
 from typing import Callable
 
 from torch.utils.data import Dataset
@@ -98,6 +99,12 @@ class RewardDataset(Dataset):
         self.rejects = processed_dataset["reject"]
         self.extras = processed_dataset["extra"]
 
+    def _format_response(self, prompt, response):
+        text = (prompt + response).rstrip("\n")
+        if not text.endswith(self.tokenizer.eos_token):
+            text += " " + self.tokenizer.eos_token
+        return text
+
     def process_data(self, data):
         prompt, chosen, reject, margin = preprocess_data(
             data,
@@ -110,15 +117,12 @@ class RewardDataset(Dataset):
         )
 
         if self.is_dpo:
-            prompt_token = self.tokenizer(
-                prompt,
-                max_length=self.max_length,
-                padding=False,
-                truncation=True,
-                return_tensors="pt",
-                add_special_tokens=False,
-            )
-            prompt_ids_len = prompt_token["attention_mask"].int().sum().item()
+            # A final prompt token can merge with the response. Mask only the shared token prefix.
+            texts = [prompt, self._format_response(prompt, chosen), self._format_response(prompt, reject)]
+            token_ids = self.tokenizer(
+                texts, max_length=self.max_length, padding=False, truncation=True, add_special_tokens=False
+            )["input_ids"]
+            prompt_ids_len = len(commonprefix(token_ids))
 
             # Filter the sample whose length is greater than max_length (2 for answer length)
             if prompt_ids_len >= self.max_length - 2:
@@ -138,11 +142,8 @@ class RewardDataset(Dataset):
     def __getitem__(self, idx):
         prompt, chosen, reject, extra = self.prompts[idx], self.chosens[idx], self.rejects[idx], self.extras[idx]
 
-        chosen = (prompt + chosen).rstrip("\n")
-        if not chosen.endswith(self.tokenizer.eos_token):
-            chosen += " " + self.tokenizer.eos_token
         chosen_token = self.tokenizer(
-            chosen,
+            self._format_response(prompt, chosen),
             max_length=self.max_length,
             padding=False,
             truncation=True,
@@ -150,11 +151,8 @@ class RewardDataset(Dataset):
             add_special_tokens=False,
         )
 
-        reject = (prompt + reject).rstrip("\n")
-        if not reject.endswith(self.tokenizer.eos_token):
-            reject += " " + self.tokenizer.eos_token
         reject_token = self.tokenizer(
-            reject,
+            self._format_response(prompt, reject),
             max_length=self.max_length,
             padding=False,
             truncation=True,
