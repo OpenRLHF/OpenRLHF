@@ -110,3 +110,20 @@ def test_eval_filter_keeps_small_powers_and_factorials(given, ground_truth):
 )
 def test_grade_answer_accepts_decimal_and_fraction_answers(given, ground_truth):
     assert math_utils.grade_answer(given, ground_truth) is True
+
+
+@pytest.mark.parametrize(
+    "prediction, label, expected",
+    [
+        ("101_2", "1012", False),
+        ("1012", "101_{2}", False),
+        ("101_{2}", "10_{12}", False),
+        (" 101 _{2} ", "1012", False),
+        ("101_2", "101_{2}", True),
+        ("1_000", "1000", True),
+        ("1,012", "1012", True),
+    ],
+)
+def test_grade_answer_preserves_numeric_subscripts(prediction, label, expected):
+    answer = math_utils.extract_boxed_answer(rf"\boxed{{{prediction}}}")
+    assert math_utils.grade_answer(answer, label) is expected
