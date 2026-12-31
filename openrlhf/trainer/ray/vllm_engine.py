@@ -129,11 +129,16 @@ class RolloutRayActor:
     async def reset_prefix_cache(self):
         await self.llm.reset_prefix_cache()
 
-    async def pause_generation(self):
-        await self.llm.pause_generation(mode="keep")
+    async def pause_generation(self, mode: str = "keep", clear_cache: bool = True):
+        await self.llm.pause_generation(mode=mode, clear_cache=clear_cache)
 
     async def resume_generation(self):
         await self.llm.resume_generation()
+
+    async def is_paused(self) -> bool:
+        if hasattr(self.llm, "is_paused"):
+            return await self.llm.is_paused()
+        return False
 
     async def sleep(self, level=1):
         await self.llm.sleep(level=level)
