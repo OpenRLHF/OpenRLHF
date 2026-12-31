@@ -380,5 +380,5 @@ class DPOTrainer(ABC):
         loss_masks = loss_masks[:, 1:]
 
         logprobs_sums = (per_token_logps * loss_masks).sum(-1)
-        logprobs_means = (per_token_logps * loss_masks).sum(-1) / loss_masks.sum(-1)
+        logprobs_means = (per_token_logps * loss_masks).sum(-1) / loss_masks.sum(-1).clamp(min=1)
         return logprobs_sums, logprobs_means
