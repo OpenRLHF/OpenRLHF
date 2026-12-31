@@ -242,6 +242,12 @@ class RewardModelTrainer(ABC):
                     self.model, args.ckpt.path, tag, args.ckpt.max_num, args.ckpt.max_mem, client_states
                 )
             if self.save_hf_ckpt:
+                unwrap_model = self.strategy._unwrap_model(self.model)
+                unwrap_model.config.value_head_prefix = getattr(
+                    unwrap_model,
+                    "value_head_prefix",
+                    getattr(getattr(self.args, "ds", None), "value_head_prefix", "score"),
+                )
                 save_path = os.path.join(args.ckpt.path, f"{tag}_hf")
                 self.strategy.save_model(self.model, self.tokenizer, save_path)
 
