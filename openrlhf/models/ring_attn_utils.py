@@ -103,10 +103,12 @@ def get_tensor_in_current_ring_attn_rank(tensors: list[torch.Tensor] | torch.Ten
     ring_attn_pad_len = (ring_attn_size - seqlen % ring_attn_size) % ring_attn_size
     output_tensors = []
     for tensor in tensors:
-        if tensor.numel() != total_seq_len:
-            raise ValueError(f"tensor.numel() {tensor.numel()} != total_seq_len {total_seq_len}")
+        if tensor.numel() != total_seq_len or tensor.shape[-1] != seqlen:
+            raise ValueError(
+                f"tensor shape {tuple(tensor.shape)} does not match expected numel {total_seq_len} and seqlen {seqlen}"
+            )
         tensor = torch.nn.functional.pad(tensor, (0, ring_attn_pad_len), value=pad_id)
-        local_seq_len = tensor.numel() // ring_attn_size
+        local_seq_len = tensor.shape[-1] // ring_attn_size
         start, end = ring_attn_rank * local_seq_len, (ring_attn_rank + 1) * local_seq_len
         tensor = tensor[:, start:end]
         output_tensors.append(tensor)
