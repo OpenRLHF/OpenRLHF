@@ -1,3 +1,4 @@
+import gzip
 import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,6 +49,21 @@ def test_local_jsonl_loads_with_dpo_eval_split(tmp_path, dataset_utils):
     path = tmp_path / "eval.jsonl"
     path.write_text('{"chosen": "yes", "rejected": "no"}\n')
     strategy = SimpleNamespace(print=lambda *args: None, is_rank_0=lambda: False)
+
+    result = dataset_utils.blending_datasets(str(path), strategy=strategy, dataset_split="test")
+
+    assert result.to_dict() == {"chosen": ["yes"], "rejected": ["no"]}
+
+
+@pytest.mark.parametrize(
+    "filename,content",
+    [("eval.jsonl.gz", '{"chosen": "yes", "rejected": "no"}\n'), ("eval.csv.gz", "chosen,rejected\nyes,no\n")],
+)
+def test_compressed_local_eval_file(tmp_path, dataset_utils, filename, content):
+    path = tmp_path / filename
+    with gzip.open(path, "wt") as f:
+        f.write(content)
+    strategy = SimpleNamespace(print=lambda *args: None, is_rank_0=lambda: False, args=SimpleNamespace(use_ms=False))
 
     result = dataset_utils.blending_datasets(str(path), strategy=strategy, dataset_split="test")
 
