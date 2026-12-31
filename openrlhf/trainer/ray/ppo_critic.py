@@ -82,6 +82,7 @@ class CriticPPOTrainer(ABC):
         device = torch.cuda.current_device()
 
         status_list = []
+        token_counts = []
         status_mean = {}
         for epoch in range(self.max_epochs):
             pbar = tqdm(
@@ -102,19 +103,39 @@ class CriticPPOTrainer(ABC):
                 experience.to_device(device)
                 status = self.training_step(experience, step, loss_batch_info)
 
-                # for DP
-                status = self.strategy.all_reduce(status)
+                # for DP: weight `values` by action-token count so unequal ranks/micro-batches
+                # reduce to the global token mean and empty ranks contribute 0 without NaN.
+                n_tokens = float(experience.action_mask.sum().item())
+                reduced = {
+                    "_num_action_tokens": n_tokens,
+                    **{k: v * n_tokens if k == "values" else v for k, v in status.items()},
+                }
+                reduced = self.strategy.all_reduce(reduced)
+                global_tokens = reduced.pop("_num_action_tokens")
+                status = {
+                    k: (v / global_tokens if k == "values" and global_tokens > 0 else (0.0 if k == "values" else v))
+                    for k, v in reduced.items()
+                }
 
+                token_counts.append(global_tokens)
                 status_list.append(status)
                 pbar.set_postfix(status)
 
         if status_list:
-            status_mean = status_list[0]
+            status_mean = dict(status_list[0])
             for m in status_list[1:]:
                 for k, v in m.items():
                     status_mean[k] += v
+            total_tokens = sum(token_counts)
             for k in status_mean.keys():
-                status_mean[k] /= len(status_list)
+                if k == "values":
+                    status_mean[k] = (
+                        sum(m[k] * w for m, w in zip(status_list, token_counts)) / total_tokens
+                        if total_tokens > 0
+                        else 0.0
+                    )
+                else:
+                    status_mean[k] /= len(status_list)
             if self.args.train.dynamic_batch_enable:
                 # Each critic_loss is a share of its optimizer step, so average over steps, not micro-batches.
                 num_steps = self.max_epochs * sum(self.replay_buffer.dynamic_optimizer_step)
@@ -151,13 +172,23 @@ class CriticPPOTrainer(ABC):
             packed_seq_lens=packed_seq_lens,
         )
 
+        # Guard all-empty action windows so ValueLoss does not produce 0/0 = NaN gradients.
+        loss_kwargs = dict(loss_batch_info)
+        for key in ("batch_num_tokens", "global_batch_size"):
+            if key in loss_kwargs:
+                denom = loss_kwargs[key]
+                if isinstance(denom, torch.Tensor):
+                    loss_kwargs[key] = torch.where(denom > 0, denom, torch.ones_like(denom))
+                elif denom is not None and denom <= 0:
+                    loss_kwargs[key] = 1.0
+
         # loss function
         critic_loss = self.critic_loss_fn(
             values,
             old_values,
             returns,
             action_mask=experience.action_mask,
-            **loss_batch_info,
+            **loss_kwargs,
         )
         # mixtral
         if self.aux_loss:
@@ -177,9 +208,12 @@ class CriticPPOTrainer(ABC):
             self.strategy.optimizer_step(self.critic_optim, self.critic, self.critic_scheduler, name="critic")
 
         # status
+        values_mean = (
+            masked_mean(values, experience.action_mask).detach().item() if experience.action_mask.any() else 0.0
+        )
         status = {
             "critic_loss": critic_loss.detach().item(),
-            "values": masked_mean(values, experience.action_mask).detach().item(),
+            "values": values_mean,
             "critic_lr": self.critic_scheduler.get_last_lr()[0],
             "critic_grad_norm": self.strategy.get_grad_norm(self.critic),
         }
