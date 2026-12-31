@@ -36,8 +36,11 @@ def blending_datasets(
         dataset = dataset.strip()
         strategy.print(f"dataset: {dataset}")
 
-        data_dir = dataset.split("@")[1].strip() if "@" in dataset else None
-        dataset = dataset.split("@")[0].strip()
+        data_dir = None
+        if "@" in dataset and not os.path.exists(dataset):
+            dataset, data_dir = dataset.split("@", 1)
+            dataset = dataset.strip()
+            data_dir = data_dir.strip()
         dataset_basename = os.path.basename(dataset)
 
         ext = os.path.splitext(dataset)[-1]
