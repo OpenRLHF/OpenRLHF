@@ -62,6 +62,25 @@ def test_grade_answer_keeps_the_operator_of_a_comparison(given, ground_truth):
     assert math_utils.grade_answer("x = 3", "3") is True
 
 
+@pytest.mark.parametrize("answer", ["n=10", "n = 10", "k\t=\t10", "AB = 10"])
+def test_grade_answer_accepts_short_variable_assignments(answer):
+    assert math_utils.grade_answer(answer, "10") is True
+
+
+@pytest.mark.parametrize(
+    "answer",
+    ["-n=10", "-n = 10", "+n=10", "2n=10", "2n = 10", "x^2=10", "n<=10", "n>=10", "n!=10", "n/=10", "10=10"],
+)
+def test_grade_answer_does_not_drop_expressions_or_comparisons(answer):
+    assert math_utils.grade_answer(answer, "10") is False
+
+
+def test_grade_answer_distinguishes_equations_with_the_same_right_hand_side():
+    assert math_utils.grade_answer("2n=10", "2n=10") is True
+    assert math_utils.grade_answer("-n=10", "-n=10") is True
+    assert math_utils.grade_answer("2n=10", "-n=10") is False
+
+
 @pytest.mark.parametrize(
     "answer",
     [
