@@ -298,6 +298,42 @@ def test_rollout_split_keeps_info_aligned_when_extra_logs_differ(maker_module, m
     assert len(_experience_module.split_experience_batch(batch)) == 4
 
 
+def test_rollout_split_warns_once_per_distinct_set_of_dropped_info_keys(maker_module, monkeypatch):
+    monkeypatch.setattr(maker_module, "ceildiv", lambda a, b: -(a // -b), raising=False)
+    warning = MagicMock()
+    monkeypatch.setattr(maker_module.logger, "warning", warning)
+    maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
+    maker.tokenizer = SimpleNamespace(pad_token_id=0)
+    maker.args = SimpleNamespace(
+        train=SimpleNamespace(dynamic_batch_enable=False),
+        actor=SimpleNamespace(num_nodes=1, num_gpus_per_node=1),
+        ds=SimpleNamespace(ring_attn_size=1, tensor_parallel_size=1),
+        rollout=SimpleNamespace(micro_batch_size=2),
+    )
+
+    def rollout(*extra_logs):
+        return [
+            Experience(sequences=torch.tensor([[i]]), info={"reward": torch.tensor([1.0]), **logs})
+            for i, logs in enumerate(extra_logs)
+        ]
+
+    step, turns = {"step_count": torch.tensor([3.0])}, {"turns": torch.tensor([2.0])}
+    maker.split_rollout_samples(rollout(step, {}))
+    maker.split_rollout_samples(rollout(step, {}))
+    maker.split_rollout_samples(rollout(step, step))
+    assert warning.call_count == 1
+    assert "['step_count']" in warning.call_args.args[0]
+
+    maker.split_rollout_samples(rollout({**step, **turns}, {}))
+    assert warning.call_count == 2
+    assert "['step_count', 'turns']" in warning.call_args.args[0]
+
+
+def test_rollout_split_handles_empty_rollout(maker_module):
+    maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)
+    assert maker.split_rollout_samples([]) == []
+
+
 @pytest.mark.parametrize("gamma", [0.0, 0.5, 0.95, 1.0])
 def test_reinforce_discount_skips_non_action_observation_tokens(maker_module, gamma):
     maker = maker_module.RemoteExperienceMaker.__new__(maker_module.RemoteExperienceMaker)

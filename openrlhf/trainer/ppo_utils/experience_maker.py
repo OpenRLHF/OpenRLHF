@@ -18,6 +18,8 @@ from openrlhf.utils.seqlen_balancing import (
 )
 
 logger = init_logger(__name__)
+# Info key sets already reported as dropped, so each distinct set is warned about once per process.
+_warned_dropped_info_keys = set()
 
 
 class RemoteExperienceMaker:
@@ -48,7 +50,16 @@ class RemoteExperienceMaker:
     def split_rollout_samples(self, rollout_samples):
         # Custom extra_logs can differ per sample (e.g. an agent that logs only on its final
         # turn). Batched info must hold one value per sample, so keep the keys all samples share.
+        if not rollout_samples:
+            return []
         shared_keys = set.intersection(*(set(sample.info) for sample in rollout_samples))
+        dropped_keys = frozenset().union(*(sample.info.keys() for sample in rollout_samples)) - shared_keys
+        if dropped_keys and dropped_keys not in _warned_dropped_info_keys:
+            _warned_dropped_info_keys.add(dropped_keys)
+            logger.warning(
+                f"Dropping info keys not reported by every rollout sample: {sorted(dropped_keys)}. "
+                "Return them for all samples to log them."
+            )
         for i, sample in enumerate(rollout_samples):
             sample.index = [i]
             sample.info = {key: value for key, value in sample.info.items() if key in shared_keys}
