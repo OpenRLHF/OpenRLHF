@@ -104,32 +104,22 @@ class DistributedSampler(Sampler[_T_co]):
         self.consumed_indicies = consumed_samples // self.num_replicas
 
     def __iter__(self) -> Iterator[_T_co]:
+        size = len(self.dataset)
+        start = self.rank + self.consumed_indicies * self.num_replicas
         if self.shuffle:
-            # deterministically shuffle based on epoch and seed
             g = torch.Generator()
             g.manual_seed(self.seed + self.epoch)
-            indices = torch.randperm(len(self.dataset), generator=g).tolist()  # type: ignore[arg-type]
+            order = torch.randperm(size, generator=g)
+            indices = order[start : self.total_size : self.num_replicas].tolist()
         else:
-            indices = list(range(len(self.dataset)))  # type: ignore[arg-type]
+            order = range(size)
+            indices = list(order[start : self.total_size : self.num_replicas])
 
-        if not self.drop_last:
-            # add extra samples to make it evenly divisible
-            padding_size = self.total_size - len(indices)
-            if padding_size <= len(indices):
-                indices += indices[:padding_size]
-            else:
-                indices += (indices * math.ceil(padding_size / len(indices)))[:padding_size]
-        else:
-            # remove tail of data to make it evenly divisible.
-            indices = indices[: self.total_size]
-        assert len(indices) == self.total_size
-
-        # subsample
-        indices = indices[self.rank : self.total_size : self.num_replicas]
-        # skip consumed_samples
-        indices = indices[self.consumed_indicies :]
-        assert len(indices) == self.num_samples - self.consumed_indicies
-
+        # Padding is shorter than one replica stride, so each rank wraps at most once.
+        if len(indices) < len(self):
+            position = start + len(indices) * self.num_replicas
+            indices.append(int(order[position % size]))
+        assert len(indices) == len(self)
         return iter(indices)
 
     def __len__(self) -> int:
