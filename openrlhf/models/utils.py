@@ -151,8 +151,10 @@ def compute_reward(
     #             last_reward[i][t] = r[i]
     #             break
     #
+    has_action = action_mask.bool().any(dim=1, keepdim=True)
     eos_indices = action_mask.size(1) - 1 - action_mask.long().fliplr().argmax(dim=1, keepdim=True)
-    last_reward = torch.zeros_like(kl).scatter_(dim=1, index=eos_indices, src=r.unsqueeze(1).to(kl.dtype))
+    r_src = torch.where(has_action, r.unsqueeze(1).to(kl.dtype), torch.zeros(1, device=kl.device, dtype=kl.dtype))
+    last_reward = torch.zeros_like(kl).scatter_(dim=1, index=eos_indices, src=r_src)
 
     reward = last_reward + kl_reward
 
