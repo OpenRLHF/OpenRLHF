@@ -39,7 +39,8 @@ def train(args):
     # if colocated, create placement group for actor and ref model explicitly.
     pg = None
     # --algo.kl.ref rollout reads the reference log-probs from vLLM, so no reference model is loaded.
-    use_ref_model = args.algo.kl.init_coef > 0 and args.algo.kl.ref == "model"
+    opd = args.algo.advantage.estimator == "opd"
+    use_ref_model = opd or (args.algo.kl.init_coef > 0 and args.algo.kl.ref == "model")
     if args.train.colocate_actor_ref or args.train.colocate_all:
         if use_ref_model:
             assert (
@@ -139,7 +140,7 @@ def train(args):
         critic_model = None
 
     # multiple reward models
-    if not args.reward.remote_url:
+    if not args.reward.remote_url and (not opd or args.algo.opd_reward_coef > 0):
         reward_model = RayActorGroup(
             args.reward.num_nodes,
             args.reward.num_gpus_per_node,
@@ -184,7 +185,8 @@ def train(args):
         actor_model.async_init_model_from_pretrained(strategy, args.actor.model_name_or_path, max_steps, vllm_engines)
     )
     if ref_model is not None:
-        refs.extend(ref_model.async_init_model_from_pretrained(strategy, args.actor.model_name_or_path))
+        reference = args.ref.model_name_or_path if opd else args.actor.model_name_or_path
+        refs.extend(ref_model.async_init_model_from_pretrained(strategy, reference))
     if reward_model is not None and args.reward.model_name_or_path:
         refs.extend(reward_model.async_init_model_from_pretrained(strategy, args.reward.model_name_or_path))
     ray.get(refs)
@@ -549,13 +551,18 @@ if __name__ == "__main__":
         # Gradient clip
         parser.add_argument(f"--{prefix}.max_norm", type=float, default=1.0)
 
+    parser.add_argument("--ref.model_name_or_path", help="Frozen OPD teacher sharing the student token IDs")
+    parser.add_argument("--algo.opd_teacher_coef", type=float, default=1.0, help="Sampled teacher log-ratio weight")
+    parser.add_argument("--algo.opd_reward_coef", type=float, default=0.0, help="OPD outcome reward weight")
+
     # Reinforce/GRPO, etc
     parser.add_argument(
         "--algo.advantage.estimator",
         type=str,
-        choices=["gae", "reinforce", "rloo", "reinforce_baseline", "group_norm", "dr_grpo", "flash_reinforce"],
+        choices=["gae", "reinforce", "rloo", "reinforce_baseline", "group_norm", "dr_grpo", "flash_reinforce", "opd"],
         default="gae",
-        help="Choose advantage estimation method: gae, reinforce, rloo, reinforce_baseline, group_norm, dr_grpo, "
+        help="Choose advantage estimation method: opd (on-policy distillation), gae, reinforce, rloo, "
+        "reinforce_baseline, group_norm, dr_grpo, "
         "flash_reinforce (reward minus the rollout-batch mean, no group, no whitening: the n_samples_per_prompt=1 "
         "estimator; see examples/scripts/train_flash_reinforce_ray_agent_async.sh)",
     )
@@ -674,6 +681,16 @@ if __name__ == "__main__":
 
     if args.train.agent_func_path:
         args.reward.remote_url = "agent"
+
+    if args.algo.advantage.estimator == "opd":
+        if not args.ref.model_name_or_path:
+            raise ValueError("OPD requires a frozen teacher via --ref.model_name_or_path")
+        if args.algo.kl.init_coef != 0 or args.algo.kl.use_loss or args.algo.kl.ref != "model":
+            raise ValueError("OPD requires --algo.kl.init_coef 0 with the model reference and no separate KL loss")
+        if not 0 < args.algo.opd_teacher_coef < float("inf") or not 0 <= args.algo.opd_reward_coef < float("inf"):
+            raise ValueError("OPD requires finite weights with opd_teacher_coef > 0 and opd_reward_coef >= 0")
+        if args.algo.opd_reward_coef and not (args.reward.model_name_or_path or args.reward.remote_url):
+            raise ValueError("Hybrid OPD requires a reward model, reward function or agent")
 
     threshold = args.algo.advantage.is_correction_threshold
     if len(threshold) == 1:  # a single value is an upper bound only
