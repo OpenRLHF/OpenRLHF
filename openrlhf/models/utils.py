@@ -138,6 +138,10 @@ def compute_reward(
     if kl_coef <= 0.0:
         kl_coef = 0.0
 
+    # clamp() preserves NaN, so clear non-finite rewards first; +/-Inf still
+    # clip to the range bounds when a clip range is set.
+    if isinstance(r, torch.Tensor):
+        r = torch.nan_to_num(r, nan=0.0)
     if reward_clip_range:
         r = r.clamp(min=reward_clip_range[0], max=reward_clip_range[1])
 
