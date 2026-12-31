@@ -126,7 +126,7 @@ def dedup_media_tokens(token_ids: List[int], pad_token_ids: set) -> List[int]:
     ids = np.asarray(token_ids)
     is_pad = np.isin(ids, list(pad_token_ids))
     keep = np.ones(len(ids), dtype=bool)
-    keep[1:] &= ~(is_pad[1:] & is_pad[:-1])
+    keep[1:] &= ~(is_pad[1:] & is_pad[:-1] & (ids[1:] == ids[:-1]))
     return ids[keep].tolist()
 
 
