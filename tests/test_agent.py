@@ -201,8 +201,10 @@ def test_sampler_top_k_reaches_the_experience_step_axis(agent_modules, executor)
     steps = experience.action_mask[0].bool()
     turns = 1 if executor == "single" else 2
     assert experience.rollout_top_ids.shape == experience.rollout_top_log_probs.shape == (1, 3, len(steps))
-    assert experience.rollout_top_ids[0][:, steps].T.tolist() == [[65, 70, 71], [66, 70, 71]] * turns
+    assert experience.rollout_top_ids[0][:, steps].T.tolist() == [[65, 70, 71], [70, 71, 72]] * turns
+    expected_log_probs = torch.tensor([[-0.1, -1.0, -2.0], [-0.5, -1.5, -2.5]] * turns)
+    torch.testing.assert_close(experience.rollout_top_log_probs[0][:, steps].T, expected_log_probs)
     assert not experience.rollout_top_ids[0][:, ~steps].any()  # zeros off the actions
-    # The sampled token leads every row with the log-prob the IS path reads.
-    assert torch.equal(experience.rollout_top_ids[0, 0][steps], experience.sequences[0, 1:][steps])
-    assert torch.equal(experience.rollout_top_log_probs[0, 0], experience.rollout_log_probs[0])
+    # Importance sampling still needs the actual draw, even when it falls outside the head.
+    assert experience.sequences[0, 1:][steps].tolist() == [65, 66] * turns
+    torch.testing.assert_close(experience.rollout_log_probs[0, steps], torch.tensor([-0.1, -3.0] * turns))
