@@ -13,10 +13,11 @@ logger = init_logger(__name__)
 
 
 def top_logprobs(logprobs, k: int):
-    """Score centering: vLLM's candidates per generated token as ``[n, k]`` id / log-prob arrays. Every
-    row leads with the sampled token; one outside the top k makes the row k + 1 long, so rows are cut to k."""
-    ids = np.array([list(row)[:k] for row in logprobs], dtype=np.int64).reshape(-1, k)
-    log_probs = np.array([[c.logprob for c in list(row.values())[:k]] for row in logprobs], dtype=np.float32)
+    """Score centering: the sampler's top-k ids and log-probs per generated token, both ``[n, k]``."""
+    # vLLM prepends the sampled token and deduplicates it if it's in the top k.
+    # Taking the last k drops only an out-of-head draw, which rollout_log_probs records separately.
+    ids = np.array([list(row)[-k:] for row in logprobs], dtype=np.int64).reshape(-1, k)
+    log_probs = np.array([[c.logprob for c in list(row.values())[-k:]] for row in logprobs], dtype=np.float32)
     return ids, log_probs.reshape(-1, k)
 
 
