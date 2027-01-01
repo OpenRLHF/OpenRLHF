@@ -62,6 +62,14 @@ def test_grade_answer_keeps_the_operator_of_a_comparison(given, ground_truth):
     assert math_utils.grade_answer("x = 3", "3") is True
 
 
+@pytest.mark.parametrize("given", ["-n=10", "2n=10", "2n = 10", "-n = 10"])
+def test_grade_answer_keeps_the_left_side_of_an_equation(given):
+    # Only a bare variable is an assignment target. Dropping "-n" or "2n"
+    # would grade a wrong equation as the right-hand value.
+    assert math_utils.grade_answer(given, "10") is False
+    assert math_utils.grade_answer("n=10", "10") is True
+
+
 @pytest.mark.parametrize(
     "answer",
     [

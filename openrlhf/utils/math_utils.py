@@ -108,9 +108,11 @@ def _strip_string(string: str) -> str:
         return string
     if string[0] == ".":
         string = "0" + string
-    # Drop a short leading assignment such as "k = ", but keep a comparison such as "x<=3".
+    # Drop a leading assignment to a single variable such as "k = ", but keep
+    # comparisons such as "x<=3" and equations such as "-n=10" or "2n=10",
+    # whose left side is not a bare variable.
     parts = string.split("=")
-    if len(parts) == 2 and len(parts[0]) <= 2 and not parts[0].rstrip().endswith(("<", ">", "!", "/")):
+    if len(parts) == 2 and re.fullmatch(r"\s*[A-Za-z]\s*", parts[0]):
         string = parts[1]
     string = _fix_sqrt(string)
     string = string.replace(" ", "")
