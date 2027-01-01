@@ -55,6 +55,7 @@ OpenRLHF is **the first** high-performance, production-ready open-source RLHF fr
 <details>
 <summary>Show News</summary>
 
+- [2026/12] OpenRLHF supports [REINFORCE-K](https://www.alphaxiv.org/abs/2612.reinforce-k-asynchronous-rl) — stable asynchronous RL with KL-regularized importance sampling: the exact, unclipped importance weight against the vLLM logprobs plus a reverse-KL penalty to the rollout policy, as a composition of configs (`--algo.kl.ref rollout`, no reference model). Training script: [train_reinforce_k_ray_agent_async.sh](./examples/scripts/train_reinforce_k_ray_agent_async.sh)
 - [2026/9] OpenRLHF supports [FlashREINFORCE](https://www.alphaxiv.org/abs/2609.flashreinforce-asynchronous-rl-agentic-models) — critic-free, single-rollout asynchronous RL for agentic language models, as a composition of configs (`--algo.advantage.estimator flash_reinforce`, a binary-KL trust region on the vLLM logprobs, sample-mean aggregation). Training script: [train_flash_reinforce_ray_agent_async.sh](./examples/scripts/train_flash_reinforce_ray_agent_async.sh)
 - [2026/4] OpenRLHF 0.10 adds **Multi-Turn VLM RL** — multi-step interactions with images in both prompts and environment feedback (e.g. screenshots). Example: [vlm_multiturn_agent.py](./examples/python/vlm_multiturn_agent.py)
 - [2026/4] OpenRLHF 0.10 adds **VLM (Vision-Language Model) RLHF support** — train VLMs like Qwen3.5 with image inputs end-to-end. Training script: [train_vlm_math_hybrid_engine.sh](./examples/scripts/train_vlm_math_hybrid_engine.sh)
@@ -192,6 +193,7 @@ OpenRLHF implements **PPO, REINFORCE++, REINFORCE++-baseline, GRPO, RLOO** with 
 | **GRPO** | `group_norm` | Group normalization | Batch-based training |
 | **Dr. GRPO** | `dr_grpo` | Simplified GRPO | Removes local `/std` norm |
 | **FlashREINFORCE** | `flash_reinforce` | Critic-free single-rollout RL: batch-mean baseline, binary-KL trust region on the vLLM logprobs | Async agentic RL with one rollout per prompt ([script](examples/scripts/train_flash_reinforce_ray_agent_async.sh)) |
+| **REINFORCE-K** | `dr_grpo` + `--algo.kl.ref rollout` | Unclipped token-level IS on the vLLM logprobs plus a reverse-KL penalty to the rollout policy; no reference model | Async RL where vLLM and the trainer disagree on token probabilities ([script](examples/scripts/train_reinforce_k_ray_agent_async.sh)) |
 
 </details>
 
@@ -254,13 +256,13 @@ OpenRLHF provides a complete RLHF pipeline with agent-based flexibility:
 
 **Scalability**
 - DeepSpeed AutoTP for tensor parallelism (see `--ds.tensor_parallel_size` in training scripts)
-- [RingAttention](./examples/test_scripts/train_dpo_ring_llama.sh) for long context (`--ds.ring_attn_size`)
+- [RingAttention](./examples/scripts/train_reinforce_baseline_hybrid_engine.sh) for long context (`--ds.ring_attn_size`)
 - Multi-node training with [SLURM](./examples/scripts/train_ppo_ray_slurm.sh)
 
 **Model Support**
 - [VLM (Vision-Language Models)](./examples/scripts/train_vlm_math_hybrid_engine.sh) — single-turn and [multi-turn with image feedback](./examples/python/vlm_multiturn_agent.py) (`--data.image_key`, `--data.max_images_per_prompt`)
 - [LoRA/QLoRA](./examples/scripts/train_sft_mixtral_lora.sh) (`--ds.lora.rank`, `--ds.load_in_4bit`)
-- [Mixture of Experts (MoE)](./examples/test_scripts/train_sft_moe.sh) (`--actor.aux_loss_coef`)
+- [Mixture of Experts (MoE)](./examples/scripts/train_sft_mixtral_lora.sh) (`--model.aux_loss_coef`)
 - FlashAttention (`--ds.attn_implementation`)
 - HuggingFace chat templates (`--data.apply_chat_template`)
 
@@ -298,12 +300,14 @@ docker run --runtime=nvidia -it --rm --shm-size="10g" --cap-add=SYS_ADMIN \
 
 # 2. Install OpenRLHF (choose one)
 pip install openrlhf                    # Basic
-pip install openrlhf[vllm]              # + vLLM 0.34.0 (recommended)
+pip install openrlhf[vllm]              # + vLLM 0.36.0 (recommended)
 pip install openrlhf[vllm_latest]       # + Latest vLLM
 pip install openrlhf[vllm,ring,liger]   # + All optimizations
 ```
 
 FlashAttention 2 comes as a prebuilt kernel that transformers downloads from the Hugging Face Hub on first use (about 1 GB), so nothing is compiled. RingAttention, clusters without internet access, and hosts whose NVIDIA driver is older than 580 need the image built from the [Dockerfile](./dockerfile/Dockerfile) instead, `docker build -t openrlhf dockerfile`: it carries the FlashAttention 2 package itself and the CUDA forward-compatibility libraries.
+
+Qwen3.5 has linear-attention layers: `--ds.packing_samples` needs two more packages for them, `pip install flash-linear-attention causal-conv1d` (the second compiles for about 10 minutes). transformers asks for them when they are missing.
 
 **Alternative: Install from source**
 
@@ -314,7 +318,7 @@ pip install -e .
 ```
 
 > [!TIP]
-> We recommend **vLLM 0.34.0+** for best performance. See [Dockerfiles](./dockerfile/) and [Nvidia-Docker Install Script](./examples/scripts/nvidia_docker_install.sh).
+> We recommend **vLLM 0.36.0+** for best performance. See [Dockerfiles](./dockerfile/) and [Nvidia-Docker Install Script](./examples/scripts/nvidia_docker_install.sh).
 
 ### Prepare Datasets
 
@@ -503,7 +507,9 @@ ray job submit --address="http://127.0.0.1:8265" \
 # --algo.advantage.is_correction_mode mask                      # Out-of-band treatment: mask (ICEPOP / seq-mask-tis) | clip (TIS, token level only)
 # --algo.advantage.is_correction_gating ratio                   # Gated statistic: ratio (the IS weight) | binary_kl | tv (trust region on the sampled token)
 # --algo.advantage.is_correction_threshold 0.5 5.0              # [low, high] band on the gated statistic; a single value is an upper bound only
+# --algo.advantage.score_centering_top_k 32                     # Score centering: off-policy correction without an IS ratio, from the vLLM sampler's top-k (alone, or with is_correction_level token)
 # --actor.loss_agg_mode seq-mean-token-mean                     # Policy-loss aggregation: token-mean (default) | seq-mean-token-mean (every sequence weighs the same)
+# --algo.kl.use_loss --algo.kl.estimator k2 --algo.kl.ref rollout  # KL loss against the vLLM rollout logprobs instead of a reference model (REINFORCE-K)
 # --ckpt.best_metric_key eval_default_pass1                # Save best checkpoint by eval metric (empty = auto-detect first pass1, 'none' = disable)
 # --actor.policy_loss_type gspo                             # Use GSPO policy loss variant (vs default 'ppo')
 ```

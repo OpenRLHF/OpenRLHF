@@ -46,6 +46,10 @@ class Experience:
     action_log_probs: torch.Tensor = tensor_field("step", default=None)  # (B, A) log π_θ(a|s)  current policy
     base_action_log_probs: torch.Tensor = tensor_field("step", default=None)  # (B, A) log π_ref(a|s) reference policy
     rollout_log_probs: torch.Tensor = tensor_field("step", default=None)  # (B, A) log π_old(a|s) rollout policy
+    # Score centering: the rollout sampler's top-k candidate ids and their log-probs per step, stored
+    # sequence-last (B, k, A) so the right-pad / concat machinery of the (B, A) fields applies.
+    rollout_top_ids: torch.Tensor = tensor_field("step", default=None)
+    rollout_top_log_probs: torch.Tensor = tensor_field("step", default=None)
 
     # ── Value estimation ──
     values: torch.Tensor = tensor_field("step", default=None)  # (B, A) V(s)
@@ -196,7 +200,7 @@ def split_experience_batch(experience: Experience) -> List[Experience]:
     return items
 
 
-def make_experience_batch(items: List[Experience], packing_samples=False) -> Experience:
+def make_experience_batch(items: List[Experience]) -> Experience:
     """Combine individual single-sample Experiences into a batched Experience."""
     if not items:
         raise ValueError("Empty items list")
@@ -242,7 +246,7 @@ def remove_padding_in_sequences(items: List[Experience]) -> List[Experience]:
         for f in fields(Experience):
             value = getattr(item, f.name)
             if isinstance(value, torch.Tensor) and Experience.is_step_tensor_field(f.name):
-                setattr(item, f.name, value[:right_pad])
+                setattr(item, f.name, value[..., :right_pad])
 
     return items
 

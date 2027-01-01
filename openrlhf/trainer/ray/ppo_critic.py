@@ -53,7 +53,6 @@ class CriticPPOTrainer(ABC):
             micro_train_batch_size,
             buffer_limit,
             buffer_cpu_offload,
-            self.args.ds.packing_samples,
             self.args.train.dynamic_batch_enable,
         )
 
@@ -116,6 +115,10 @@ class CriticPPOTrainer(ABC):
                     status_mean[k] += v
             for k in status_mean.keys():
                 status_mean[k] /= len(status_list)
+            if self.args.train.dynamic_batch_enable:
+                # Each critic_loss is a share of its optimizer step, so average over steps, not micro-batches.
+                num_steps = self.max_epochs * sum(self.replay_buffer.dynamic_optimizer_step)
+                status_mean["critic_loss"] *= len(status_list) / num_steps
         return status_mean
 
     def training_step(

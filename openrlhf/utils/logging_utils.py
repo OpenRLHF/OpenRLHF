@@ -2,6 +2,7 @@
 # https://github.com/skypilot-org/skypilot/blob/86dc0f6283a335e4aa37b3c10716f90999f48ab6/sky/sky_logging.py
 """Logging configuration for vLLM."""
 
+import copy
 import logging
 import os
 import sys
@@ -59,6 +60,14 @@ def init_logger(name: str):
     return logger
 
 
+def wandb_config(args) -> dict:
+    """The arguments as W&B stores them with the run, without the API key: everyone who can view
+    the run can read its config."""
+    config = copy.deepcopy(args)
+    config.logger.wandb.key = None
+    return vars(config)
+
+
 class WandbLogger:
     """Handle wandb setup and training-time logging."""
 
@@ -72,14 +81,14 @@ class WandbLogger:
             project=args.logger.wandb.project,
             group=args.logger.wandb.group,
             name=args.logger.wandb.run_name,
-            config=args.__dict__,
+            config=wandb_config(args),
             reinit=True,
         )
 
         wandb.define_metric("train/global_step")
         wandb.define_metric("train/*", step_metric="train/global_step", step_sync=True)
-        wandb.define_metric("eval/epoch")
-        wandb.define_metric("eval/*", step_metric="eval/epoch", step_sync=True)
+        wandb.define_metric("eval/global_step")
+        wandb.define_metric("eval/*", step_metric="eval/global_step", step_sync=True)
         self.handle = wandb
         self.samples_table = wandb.Table(columns=["global_step", "text", "reward"])
 

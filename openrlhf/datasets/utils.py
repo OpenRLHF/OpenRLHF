@@ -1,6 +1,6 @@
 import os
 
-from datasets import Dataset, interleave_datasets, load_dataset, load_from_disk
+from datasets import Dataset, concatenate_datasets, interleave_datasets, load_dataset, load_from_disk
 
 
 def exist_and_not_none(d, key):
@@ -12,7 +12,7 @@ def blending_datasets(
     probabilities=None,
     strategy=None,
     seed=42,
-    max_count=1e8,
+    max_count=int(1e8),
     stopping_strategy="all_exhausted",
     dataset_split="train",
 ):
@@ -32,7 +32,7 @@ def blending_datasets(
         assert len(probabilities) == len(datasets)
 
     data_list = []
-    for i, dataset in enumerate(datasets):
+    for dataset in datasets:
         dataset = dataset.strip()
         strategy.print(f"dataset: {dataset}")
 
@@ -86,14 +86,10 @@ def blending_datasets(
         data = data.select(range(min(max_count, len(data))))
         data_list.append(data)
 
-    # merge datasets
-    if strategy.is_rank_0():
-        print(data_list)
+    strategy.print(data_list)
 
     # If probabilities is None, concatenate datasets directly
     if probabilities is None:
-        from datasets import concatenate_datasets
-
         dataset = concatenate_datasets(data_list)
     else:
         dataset = interleave_datasets(
