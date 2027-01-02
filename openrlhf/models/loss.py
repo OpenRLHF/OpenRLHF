@@ -5,7 +5,12 @@ import torch.distributed as dist
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .score_centering import score_centering_correction
+from .score_centering import (
+    score_centering_auto_correction,
+    score_centering_correction,
+    score_centering_ppo_clip_weight_fn,
+    score_centering_weight_fn,
+)
 from .utils import masked_mean
 
 
@@ -131,6 +136,7 @@ class PolicyLoss(nn.Module):
         is_correction_gating: str = "ratio",
         is_correction_threshold: list = (0.5, 5.0),
         score_centering: bool = False,
+        score_centering_ppo_clip: bool = False,
     ) -> None:
         super().__init__()
         self.clip_eps_low = clip_eps_low
@@ -173,11 +179,15 @@ class PolicyLoss(nn.Module):
         if is_correction_gating != "ratio" and is_correction_level != "off" and is_correction_threshold[0] > 0:
             raise ValueError(f"is_correction_gating={is_correction_gating} takes an upper bound only (a single delta)")
 
-        # Score centering (https://arxiv.org/abs/2609.20807) adds the sampler-centering term to the
-        # surrogate; with one update per batch the ratio is 1, so the surrogate's gradient is the
-        # REINFORCE score the paper centers. It composes with a per-token importance weight only
-        # (Eq. 14): a sequence gate or a divergence gate has no per-candidate form.
+        # Score centering (https://arxiv.org/abs/2609.20807) needs per-candidate weights.
+        # Sequence and divergence gates cannot supply them, and rollout-relative PPO already includes the ratio.
         self.score_centering = score_centering
+        self.score_centering_ppo_clip = score_centering_ppo_clip
+        self.last_score_centering_metrics = {}
+        if score_centering_ppo_clip and not score_centering:
+            raise ValueError("score_centering_ppo_clip requires score_centering=True")
+        if score_centering_ppo_clip and is_correction_level != "off":
+            raise ValueError("score_centering_ppo_clip requires is_correction_level=off")
         if score_centering and (
             policy_loss_type != "ppo" or is_correction_level == "seq" or is_correction_gating != "ratio"
         ):
@@ -199,12 +209,74 @@ class PolicyLoss(nn.Module):
         global_batch_size: Optional[float] = None,
         top_log_probs: Optional[torch.Tensor] = None,
         rollout_top_log_probs: Optional[torch.Tensor] = None,
+        rollout_support_complete: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         """``top_log_probs`` / ``rollout_top_log_probs`` are ``[B, A, k]``: the trained policy's and the
         sampler's log-probs of the sampler's top-k ids per step (score centering only)."""
+        self.last_score_centering_metrics = {}
         raw_policy_log_ratio = log_probs - old_log_probs
+        surrogate_log_ratio = raw_policy_log_ratio
+        pg_old_log_probs = old_log_probs
+        if self.score_centering:
+            if self.score_centering_ppo_clip and rollout_log_probs is None:
+                raise ValueError("score_centering_ppo_clip requires rollout_log_probs")
+            if top_log_probs is None or rollout_top_log_probs is None:
+                raise ValueError(
+                    "score_centering needs the sampler's top-k log-probs (--algo.advantage.score_centering_top_k)"
+                )
+            if self.score_centering_ppo_clip:
+                weight_fn = score_centering_ppo_clip_weight_fn(self.clip_eps_low, self.clip_eps_high, self.dual_clip)
+            elif self.is_correction_level == "token":
+                weight_fn = score_centering_weight_fn(self.is_correction_mode, *self.is_correction_threshold)
+            else:
+                weight_fn = score_centering_weight_fn()
+
+            pg_log_probs = log_probs
+            if rollout_support_complete is None:
+                correction, sampler_mass, train_mass = score_centering_correction(
+                    top_log_probs,
+                    rollout_top_log_probs,
+                    weight_fn=weight_fn,
+                    advantages=advantages,
+                    return_masses=True,
+                )
+                support_aligned = torch.zeros_like(sampler_mass)
+            else:
+                # Prompt and padding steps may have no sampler candidates at all.
+                if action_mask is not None:
+                    rollout_support_complete = rollout_support_complete.masked_fill(action_mask == 0, False)
+                correction, log_support_mass, sampler_mass, train_mass = score_centering_auto_correction(
+                    top_log_probs,
+                    rollout_top_log_probs,
+                    rollout_support_complete,
+                    weight_fn=weight_fn,
+                    advantages=advantages,
+                )
+                # Only the current score differentiates through the support normalizer.
+                pg_log_probs = log_probs - log_support_mass
+                pg_old_log_probs = old_log_probs - log_support_mass.detach()
+                support_aligned = rollout_support_complete.float()
+
+            if self.score_centering_ppo_clip:
+                surrogate_log_ratio = pg_log_probs - rollout_log_probs
+            elif rollout_support_complete is not None:
+                surrogate_log_ratio = pg_log_probs - pg_old_log_probs
+
+            train_mean = masked_mean(train_mass.detach(), action_mask, dim=None)
+            self.last_score_centering_metrics = {
+                "sc_sampler_head_mass": masked_mean(sampler_mass.detach(), action_mask, dim=None),
+                "sc_policy_head_mass": train_mean,
+                "sc_train_head_mass": train_mean,
+                "sc_sampler_tail_mass": masked_mean((1 - sampler_mass.detach()).clamp_min(0), action_mask, dim=None),
+                "sc_support_aligned": masked_mean(support_aligned, action_mask, dim=None),
+            }
+
         if self.policy_loss_type == "ppo":
-            policy_log_ratio = raw_policy_log_ratio.clamp(min=-20.0, max=20.0)
+            policy_log_ratio = surrogate_log_ratio.clamp(min=-20.0, max=20.0)
+            if self.score_centering_ppo_clip:
+                # PyTorch versions differ on clamp's endpoint derivative. Both clamps
+                # must retain it at equality to match the candidate weights.
+                policy_log_ratio = torch.where(surrogate_log_ratio.abs() == 20, surrogate_log_ratio, policy_log_ratio)
             ratio = policy_log_ratio.exp()
         elif self.policy_loss_type == "gspo":
             # GSPO: https://arxiv.org/pdf/2507.18071
@@ -218,7 +290,10 @@ class PolicyLoss(nn.Module):
             raise ValueError(f"Invalid policy loss type: {self.policy_loss_type}")
 
         surr1 = ratio * advantages
-        surr2 = ratio.clamp(1 - self.clip_eps_low, 1 + self.clip_eps_high) * advantages
+        lower, upper = 1 - self.clip_eps_low, 1 + self.clip_eps_high
+        surr2 = ratio.clamp(lower, upper) * advantages
+        if self.score_centering_ppo_clip:
+            surr2 = torch.where((ratio == lower) | (ratio == upper), surr1, surr2)
 
         if self.dual_clip is None:
             # Standard PPO
@@ -236,7 +311,7 @@ class PolicyLoss(nn.Module):
         if self.is_correction_level != "off" and self.policy_loss_type == "ppo":
             low, high = self.is_correction_threshold
             seq_level = self.is_correction_level == "seq"
-            is_log_ratio = (old_log_probs - rollout_log_probs).detach()  # log(pi_train / pi_rollout)
+            is_log_ratio = (pg_old_log_probs - rollout_log_probs).detach()  # log(pi_train / pi_rollout)
             token_is = is_log_ratio.exp()
             # Gated statistic per unit: at seq level the ratio's geometric mean, a divergence's plain mean.
             if self.is_correction_gating == "ratio":
@@ -268,19 +343,9 @@ class PolicyLoss(nn.Module):
             vllm_kl = masked_mean(rollout_log_probs - old_log_probs, action_mask, dim=None)
 
         if self.score_centering:
-            if top_log_probs is None or rollout_top_log_probs is None:
-                raise ValueError(
-                    "score_centering needs the sampler's top-k log-probs (--algo.advantage.score_centering_top_k)"
-                )
-            # The head carries the same per-token weight f as the sampled token above (1 when the IS
-            # correction is off); that is what keeps E_q[grad] = 0 (paper Eq. 14).
-            mode, (low, high) = "none", (None, None)
-            if self.is_correction_level != "off":
-                mode, (low, high) = self.is_correction_mode, self.is_correction_threshold
-            correction = score_centering_correction(
-                top_log_probs, rollout_top_log_probs, mode=mode, low=low, high=high
-            )
             loss = loss + advantages * correction
+            if action_mask is None:
+                action_mask = torch.ones_like(log_probs, dtype=torch.bool)
 
         loss = aggregate_loss(
             loss,

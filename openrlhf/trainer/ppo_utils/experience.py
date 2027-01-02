@@ -50,6 +50,8 @@ class Experience:
     # sequence-last (B, k, A) so the right-pad / concat machinery of the (B, A) fields applies.
     rollout_top_ids: torch.Tensor = tensor_field("step", default=None)
     rollout_top_log_probs: torch.Tensor = tensor_field("step", default=None)
+    # Only the sampler can certify that the head covers the full support at this step.
+    rollout_support_complete: torch.BoolTensor = tensor_field("step", default=None)
 
     # ── Value estimation ──
     values: torch.Tensor = tensor_field("step", default=None)  # (B, A) V(s)

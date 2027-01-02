@@ -123,6 +123,7 @@ class ActorPPOTrainer(ABC):
             is_correction_gating=self.args.algo.advantage.is_correction_gating,
             is_correction_threshold=self.args.algo.advantage.is_correction_threshold,
             score_centering=self.args.algo.advantage.score_centering_top_k > 0,
+            score_centering_ppo_clip=getattr(self.args.algo.advantage, "score_centering_ppo_clip", False),
         )
 
         # Mixtral 8x7b
@@ -344,6 +345,7 @@ class ActorPPOTrainer(ABC):
             rollout_log_probs=experience.rollout_log_probs,
             top_log_probs=getattr(output, "action_top_log_probs", None),
             rollout_top_log_probs=rollout_top_log_probs,
+            rollout_support_complete=experience.rollout_support_complete,
             **loss_batch_info,
         )
         # Each loss is this micro-batch's share of the optimizer step's mean. ppo_train weights logged
@@ -362,8 +364,15 @@ class ActorPPOTrainer(ABC):
             if vllm_kl is None:
                 diff = experience.rollout_log_probs - old_action_log_probs
                 experience.info["vllm_kl"] = masked_mean(diff, experience.action_mask)
-            for name, head in (("sampler", rollout_top_log_probs), ("policy", output.action_top_log_probs.detach())):
-                experience.info[f"sc_{name}_head_mass"] = masked_mean(head.exp().sum(-1), experience.action_mask)
+            sc_metrics = getattr(self.actor_loss_fn, "last_score_centering_metrics", None)
+            if sc_metrics:
+                experience.info.update(sc_metrics)
+            else:
+                for name, head in (
+                    ("sampler", rollout_top_log_probs),
+                    ("policy", output.action_top_log_probs.detach()),
+                ):
+                    experience.info[f"sc_{name}_head_mass"] = masked_mean(head.exp().sum(-1), experience.action_mask)
 
         if self.args.algo.kl.use_loss:
             if self.args.algo.kl.init_coef > 0:

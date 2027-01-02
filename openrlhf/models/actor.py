@@ -9,7 +9,12 @@ from peft.tuners.lora import LoraLayer
 from transformers import AutoModelForCausalLM, AutoModelForImageTextToText, BitsAndBytesConfig
 from transformers.integrations.deepspeed import HfDeepSpeedConfig
 
-from .ring_attn_utils import gather_and_pad_tensor, packed_sequence_kwargs, unpad_and_slice_tensor
+from .ring_attn_utils import (
+    gather_and_pad_tensor,
+    packed_sequence_kwargs,
+    pad_and_slice_packed_tensor,
+    unpad_and_slice_tensor,
+)
 from .utils import compute_entropy, log_probs_from_logits, set_z3_leaf_modules
 
 
@@ -298,6 +303,7 @@ class Actor(nn.Module):
             ids = F.pad(top_ids, (0, 0, 0, 1))
             if self.packing_samples:
                 ids = ids.flatten(0, 1)[indices].unsqueeze(0)
+                ids = pad_and_slice_packed_tensor(ids, ring_attn_group, ring_attn_pad_len, pad_value=0)
             head = output["logits"].gather(-1, torch.cat([rolled_sequences.unsqueeze(-1), ids], dim=-1))
             top_log_probs = head[..., 1:] - head[..., :1] + log_probs.unsqueeze(-1)
             if self.packing_samples:

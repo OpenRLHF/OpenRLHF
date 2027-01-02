@@ -315,6 +315,12 @@ if __name__ == "__main__":
         "its top-k tokens from the policy loss, an off-policy correction without an importance ratio. 0 disables it; "
         "composes with is_correction_level off | token.",
     )
+    parser.add_argument(
+        "--algo.advantage.score_centering_ppo_clip",
+        action="store_true",
+        default=False,
+        help="Center PPO-Clip directly against the rollout sampler, allowing multiple epochs without additional IS.",
+    )
 
     # Async training using ray
     parser.add_argument("--train.async_enable", action="store_true", default=False, help="Enable async training")
@@ -680,19 +686,25 @@ if __name__ == "__main__":
         threshold.insert(0, 0.0)
     assert len(threshold) == 2, "--algo.advantage.is_correction_threshold takes HIGH or LOW HIGH"
 
-    # Which IS correction score centering composes with is checked where the loss is built (PolicyLoss).
+    if args.algo.advantage.score_centering_ppo_clip:
+        assert (
+            args.algo.advantage.score_centering_top_k > 0
+        ), "--algo.advantage.score_centering_ppo_clip requires --algo.advantage.score_centering_top_k > 0"
+        assert (
+            args.algo.advantage.is_correction_level == "off"
+        ), "--algo.advantage.score_centering_ppo_clip requires --algo.advantage.is_correction_level off"
+        assert (
+            args.actor.policy_loss_type == "ppo"
+        ), "--algo.advantage.score_centering_ppo_clip requires --actor.policy_loss_type ppo"
     if args.algo.advantage.score_centering_top_k:
-        # The centered term is the REINFORCE score: a second epoch over the batch moves the policy ratio
-        # off 1 and the clipped surrogate no longer is that score.
-        assert args.train.max_epochs == 1, "--algo.advantage.score_centering_top_k requires --train.max_epochs 1"
+        # Only the rollout-relative clipped score stays centered as the policy changes across epochs.
+        if not args.algo.advantage.score_centering_ppo_clip:
+            assert args.train.max_epochs == 1, "--algo.advantage.score_centering_top_k requires --train.max_epochs 1"
         # The head plus the reconstructed tail must be the distribution the engine sampled from: a top-p
         # nucleus truncates the tail and greedy decoding has no distribution at all.
         assert (
             args.rollout.top_p == 1.0 and args.rollout.temperature > 0
         ), "--algo.advantage.score_centering_top_k requires --rollout.top_p 1.0 and --rollout.temperature > 0"
-        assert (
-            args.ds.ring_attn_size == 1
-        ), "--algo.advantage.score_centering_top_k requires --ds.ring_attn_size 1 (the head is not ring-sharded)"
 
     if args.algo.advantage.estimator not in ["gae"]:
         args.critic.model_name_or_path = None

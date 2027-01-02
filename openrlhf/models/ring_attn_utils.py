@@ -115,6 +115,31 @@ def get_tensor_in_current_ring_attn_rank(tensors: list[torch.Tensor] | torch.Ten
     return output_tensors, ring_attn_pad_len
 
 
+def pad_and_slice_packed_tensor(
+    tensor: torch.Tensor, ring_attn_group, ring_attn_pad_len: int, pad_value: float = 0
+) -> torch.Tensor:
+    """Align packed (B, T, ...) targets with the local sequence shard, preserving trailing dimensions."""
+    if ring_attn_group is None:
+        return tensor
+    if tensor.ndim < 2:
+        raise ValueError("packed tensor needs a batch and sequence dimension")
+    if ring_attn_pad_len < 0:
+        raise ValueError("ring_attn_pad_len must be non-negative")
+    if ring_attn_pad_len:
+        shape = (tensor.shape[0], ring_attn_pad_len, *tensor.shape[2:])
+        padding = torch.full(shape, pad_value, dtype=tensor.dtype, device=tensor.device)
+        tensor = torch.cat((tensor, padding), dim=1)
+
+    ring_attn_rank = dist.get_rank(group=ring_attn_group)
+    ring_attn_size = dist.get_world_size(group=ring_attn_group)
+    if tensor.shape[1] % ring_attn_size:
+        raise ValueError("padded sequence length must be divisible by ring_attn_size")
+    local_seq_len = tensor.shape[1] // ring_attn_size
+    start = ring_attn_rank * local_seq_len
+    end = start + local_seq_len
+    return tensor[:, start:end]
+
+
 def unpad_and_slice_tensor(sequences, attention_mask, ring_attn_group):
     """
     Unpad and slice tensor for distributed training with ring attention.
