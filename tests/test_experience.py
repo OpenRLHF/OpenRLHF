@@ -90,3 +90,20 @@ def test_sequence_last_step_fields_ride_the_padding_machinery():
     assert items[1].rollout_top_ids.tolist() == [[0], [1], [2]]
 
     assert _experience_module.make_experience_batch(items).rollout_top_ids.shape == (2, 3, 3)
+
+
+@pytest.mark.parametrize(
+    "lengths, k, equal_size, expected",
+    [
+        ([8, 8, 8, 4, 4, 4, 2, 2, 2], 4, False, [[0, 3], [4, 5, 6], [1, 8], [2, 7]]),
+        ([9, 1, 6, 2, 5], 5, False, [[0], [2], [4], [3], [1]]),
+        ([7, 7, 4, 4, 2, 2, 1, 1], 4, True, [[1, 6], [0, 7], [3, 4], [2, 5]]),
+        ([4, 5, 6], 1, False, [[0, 1, 2]]),
+    ],
+)
+def test_seqlen_partition_order(lengths, k, equal_size, expected):
+    path = Path(__file__).resolve().parents[1] / "openrlhf/utils/seqlen_balancing.py"
+    spec = importlib.util.spec_from_file_location("_seqlen_balancing", path)
+    balancing = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(balancing)
+    assert balancing.get_seqlen_balanced_partitions(lengths, k, equal_size) == expected

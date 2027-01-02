@@ -24,18 +24,13 @@ def karmarkar_karp(seqlen_list: List[int], k_partitions: int, equal_size: bool):
     # see: https://en.wikipedia.org/wiki/Largest_differencing_method
     class Set:
 
-        def __init__(self) -> None:
-            self.sum = 0
-            self.items = []
-
-        def add(self, idx: int, val: int):
-            self.items.append((idx, val))
-            self.sum += val
+        def __init__(self, idx: int, val: int) -> None:
+            self.sum = val
+            self.items = [(idx, val)]
 
         def merge(self, other):
-            for idx, val in other.items:
-                self.items.append((idx, val))
-                self.sum += val
+            self.items.extend(other.items)
+            self.sum += other.sum
 
         def __lt__(self, other):
             if self.sum != other.sum:
@@ -48,30 +43,29 @@ def karmarkar_karp(seqlen_list: List[int], k_partitions: int, equal_size: bool):
 
         def __init__(self, items: List[Tuple[int, int]], k: int) -> None:
             self.k = k
-            # sets should always be decreasing order
-            self.sets = [Set() for _ in range(k)]
             assert len(items) in [1, k], f"{len(items)} not in [1, {k}]"
-            for i, (idx, seqlen) in enumerate(items):
-                self.sets[i].add(idx=idx, val=seqlen)
-            self.sets = sorted(self.sets, reverse=True)
+            # Empty sets sort last for nonnegative lengths. Keep that suffix implicit.
+            self.sets = sorted((Set(idx, val) for idx, val in items), reverse=True)
 
         def get_partitions(self):
-            partitions = []
-            for i in range(len(self.sets)):
-                cur_partition = []
-                for idx, _ in self.sets[i].items:
-                    cur_partition.append(idx)
-                partitions.append(cur_partition)
+            partitions = [[idx for idx, _ in group.items] for group in self.sets]
+            partitions.extend([] for _ in range(self.k - len(partitions)))
             return partitions
 
         def merge(self, other):
-            for i in range(self.k):
-                self.sets[i].merge(other.sets[self.k - 1 - i])
-            self.sets = sorted(self.sets, reverse=True)
+            # Reversing the other state puts its empty sets first. Skip those
+            # positions and reuse each group that pairs with an empty set here.
+            for i, group in enumerate(reversed(other.sets), start=self.k - len(other.sets)):
+                if i < len(self.sets):
+                    self.sets[i].merge(group)
+                else:
+                    self.sets.append(group)
+            self.sets.sort(reverse=True)
 
         @property
         def spread(self) -> int:
-            return self.sets[0].sum - self.sets[-1].sum
+            smallest = self.sets[-1].sum if len(self.sets) == self.k else 0
+            return self.sets[0].sum - smallest
 
         def __lt__(self, other):
             # least heap, let the state with largest spread to be popped first,
@@ -82,18 +76,9 @@ def karmarkar_karp(seqlen_list: List[int], k_partitions: int, equal_size: bool):
             return self.sets[0] > other.sets[0]
 
         def __repr__(self) -> str:
-            repr_str = "["
-            for i in range(self.k):
-                if i > 0:
-                    repr_str += ","
-                repr_str += "{"
-                for j, (_, seqlen) in enumerate(self.sets[i].items):
-                    if j > 0:
-                        repr_str += ","
-                    repr_str += str(seqlen)
-                repr_str += "}"
-            repr_str += "]"
-            return repr_str
+            groups = ["{" + ",".join(str(val) for _, val in group.items) + "}" for group in self.sets]
+            groups.extend(["{}"] * (self.k - len(groups)))
+            return "[" + ",".join(groups) + "]"
 
     sorted_seqlen_list = sorted([(seqlen, i) for i, seqlen in enumerate(seqlen_list)])
     states_pq = []
