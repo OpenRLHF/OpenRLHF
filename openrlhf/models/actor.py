@@ -1,3 +1,4 @@
+import inspect
 from typing import Optional
 
 import torch
@@ -215,8 +216,14 @@ class Actor(nn.Module):
         else:
             self.model = pretrain_or_model
 
-        # Cache config before DeepSpeed wrapping (DS engine may expose .config as dict)
+        # Cache config and VLM token-type kwarg before DeepSpeed wrapping (DS engine exposes .config as dict
+        # and .forward(*inputs, **kwargs)).
         self.config = getattr(self.model, "config", None)
+        base_model = self.model.get_base_model() if hasattr(self.model, "get_base_model") else self.model
+        forward_params = inspect.signature(base_model.forward).parameters if hasattr(base_model, "forward") else ()
+        self._mm_token_type_key = next(
+            (k for k in ("mm_token_type_ids", "token_type_ids") if k in forward_params), None
+        )
 
     def forward(
         self,
@@ -253,14 +260,12 @@ class Actor(nn.Module):
                 # Reconstruct token type mask (0=text, 1=image, 2=video) for
                 # the full sequence including the response.  The processor only
                 # produced this for the prompt.
-                if mm_inputs:
+                if mm_inputs and getattr(self, "_mm_token_type_key", None):
                     cfg = self.config
                     token_type_ids = (sequences == cfg.image_token_id).to(torch.int32)
                     if getattr(cfg, "video_token_id", None) is not None:
                         token_type_ids[sequences == cfg.video_token_id] = 2
-                    # Qwen: mm_token_type_ids (M-RoPE); Gemma: token_type_ids (bidir attn)
-                    key = "mm_token_type_ids" if "image_grid_thw" in mm_inputs else "token_type_ids"
-                    mm_inputs[key] = token_type_ids
+                    mm_inputs[self._mm_token_type_key] = token_type_ids
             else:
                 position_ids = attention_mask.long().cumsum(-1) - 1
                 position_ids.masked_fill_(attention_mask == 0, 1)
